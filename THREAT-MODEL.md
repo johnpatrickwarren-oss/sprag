@@ -78,6 +78,11 @@ The meta-ratchet is strong but not magic — it's worth being precise about what
 - **The secret and dependency checks are high-precision floors, not exhaustive scanners.** They favor
   misses over false alarms (so they're safe at `max: 0`); pair them with a dedicated scanner
   (gitleaks / Socket / Snyk) for depth.
+- **It guards only the files it's pointed at.** `config_relaxations` compares the *configured*
+  invariants/baseline names against the ref — a second, unconfigured invariants file elsewhere in the
+  repo is out of scope. Misconfiguration (a configured name that exists neither in the current source
+  nor at the ref) fails closed rather than passing vacuously, but pointing the check at the *right*
+  files is still the operator's job.
 
 The claim is narrow and true: **an agent editing the code and the gate in the same change cannot make a
 real violation disappear without either fixing it or leaving a visible, on-the-record relaxation.**

@@ -107,11 +107,40 @@ const relax = (dir, invariants, baseline) => { writeFileSync(join(dir, 'guarded.
   const d = repo(inv, { r2: 3 }); relax(d, inv, {}); // r2 stays, its baseline entry goes
   const r = run(d); expect('baseline removal for a NON-ratchet invariant PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
-// missing baseline file at the ref (null oldBase) must be handled, not crash
+// baseline file missing EVERYWHERE (worktree + ref) while ratchets are active: the meta-ratchet used
+// to skip silently (null oldBase -> vacuous pass) — the meta-gate's own no-op hole. Now fails closed.
 { const d = mkdtempSync(join(tmpdir(), 'arch-mr-')); git(d, 'init', '-q');
   writeFileSync(join(d, 'guarded.json'), JSON.stringify(BASE_INV, null, 2)); // no guarded-baseline.json
   git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
-  const r = run(d); expect('missing baseline file PASSES, no crash (null oldBase)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+  const r = run(d); expect('missing baseline file with active ratchets BLOCKS (no crash, fail closed)', r.code === 3 && /guarding nothing/i.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// baseline file missing everywhere but NO ratchet/floor invariants -> PASS (pure-max setups need none)
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  const maxOnly = [{ id: 'r1', intent: 'x', check: { kind: 'oversized_files', maxLines: 400 }, max: 10, severity: 'block' }];
+  git(d, 'init', '-q'); writeFileSync(join(d, 'guarded.json'), JSON.stringify(maxOnly, null, 2));
+  git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  const r = run(d); expect('missing baseline file with a pure-max config still PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// guarded INVARIANTS file missing from both worktree and ref: the check is pointed at nothing (e.g.
+// default 'invariants.json' while the repo scaffolds 'arch-invariants.json') -> BLOCK, never vacuous
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  git(d, 'init', '-q'); writeFileSync(join(d, 'dummy.txt'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  const r = run(d);
+  expect('guarded invariants file missing everywhere BLOCKS (guarding nothing)', r.code === 3 && /guarding nothing/i.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// brand-new config (exists in worktree, absent at ref) is legit bootstrap -> PASS
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  git(d, 'init', '-q'); writeFileSync(join(d, 'dummy.txt'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  writeFileSync(join(d, 'guarded.json'), JSON.stringify(BASE_INV, null, 2));
+  writeFileSync(join(d, 'guarded-baseline.json'), JSON.stringify({ a: 5 }, null, 2));
+  const r = run(d);
+  expect('brand-new guarded config (no prior at ref) still PASSES (bootstrap)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// a FLOOR invariant's baseline entry vanishing is the same silent drop as a ratchet's -> BLOCK
+{ const FLOOR_INV = [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, mode: 'floor', severity: 'block' }];
+  const d = repo(FLOOR_INV, { f1: 5 }); relax(d, FLOOR_INV, {});
+  const r = run(d);
+  expect('floor baseline entry removed BLOCKS (floor dropped)', r.code === 3 && /f1.*removed/i.test(r.out), `exit ${r.code}: ${r.out}`); }
 
 // `against` defaults to HEAD when omitted — still catches a relaxation
 { const metaNoAgainst = writeInv([{ id: 'no-config-relaxation', intent: 'x', check: { kind: 'config_relaxations', invariants: 'guarded.json', baseline: 'guarded-baseline.json' }, max: 0, severity: 'block' }]);
