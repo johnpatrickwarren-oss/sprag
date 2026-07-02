@@ -171,6 +171,14 @@ export function computeViolations(invariants, metrics, baseline) {
     const v = metrics[inv.id];
     const reasons = [];
     if (typeof inv.max === 'number' && v > inv.max) reasons.push(`${v} exceeds absolute max ${inv.max}`);
+    // ratchet/floor need a numeric reference to enforce against. A missing/non-numeric baseline entry
+    // (deleted key, renamed id, clobbered file) used to disable the invariant SILENTLY — the exact
+    // re-baseline-to-grandfather-debt move the gate exists to block. Fail closed when that leaves the
+    // invariant with ZERO enforcement (no absolute max either). With a max present the invariant still
+    // enforces (degraded to max-only), and baseline tampering vs git is the meta-ratchet's job.
+    if ((inv.mode === 'ratchet' || inv.mode === 'floor') && typeof baseline[inv.id] !== 'number' && typeof inv.max !== 'number') {
+      reasons.push(`no numeric baseline entry (${inv.mode} fails closed without a reference — restore the entry or re-record with --baseline)`);
+    }
     if (inv.mode === 'ratchet' && typeof baseline[inv.id] === 'number' && v > baseline[inv.id]) {
       reasons.push(`regressed ${baseline[inv.id]} -> ${v} (ratchet: must not increase)`);
     }

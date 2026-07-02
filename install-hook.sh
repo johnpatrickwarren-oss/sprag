@@ -42,9 +42,14 @@ IFS=',' read -ra _DIRS <<< "\$ARCH_SRCS"
 for d in "\${_DIRS[@]}"; do
   [ -n "\$d" ] || continue
   bl="\$tmp/baseline-\$(printf '%s' "\$d" | tr '/.' '__').json"
-  echo '{}' > "\$bl"                       # no HEAD (or dir absent in HEAD) -> only absolute checks
+  echo '{}' > "\$bl"                       # fallback: if baseline recording fails, no-max ratchets fail CLOSED
   if [ "\$have_head" = 1 ] && [ -d "\$tmp/head/\$d" ]; then
     node "\$ARCH_GATE" "\$tmp/head/\$d" $INV_FLAG --baseline --baseline-out "\$bl" >/dev/null 2>&1 || true
+  elif [ -d "\$tmp/staged/\$d" ]; then
+    # bootstrap (no HEAD, or dir new in this commit): the STAGED state is the accepted baseline —
+    # ratchets pass trivially on commit #1, absolute checks still gate. An empty '{}' baseline would
+    # fail closed here (ratchet/floor without max now requires a numeric reference).
+    node "\$ARCH_GATE" "\$tmp/staged/\$d" $INV_FLAG --baseline --baseline-out "\$bl" >/dev/null 2>&1 || true
   fi
   if [ -d "\$tmp/staged/\$d" ]; then
     node "\$ARCH_GATE" "\$tmp/staged/\$d" $INV_FLAG --baseline-in "\$bl" || fail=1

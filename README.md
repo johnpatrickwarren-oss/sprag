@@ -94,7 +94,11 @@ Exit codes: `0` pass · `3` blocked (rot) · `64` usage.
 
 `invariants.json` declares human-authored invariants; `arch-gate.mjs` computes each metric over the
 codebase and **blocks** on (a) an absolute `max` breach or (b) a `ratchet` regression vs
-`baseline.json` (never-get-worse). Three invariants here map to the k10s tenets:
+`baseline.json` (never-get-worse). The baseline reference **fails closed**: a `ratchet`/`floor`
+invariant with no absolute `max` whose baseline entry is missing or non-numeric (deleted key, renamed
+id, clobbered file) blocks rather than silently un-enforcing — restore the entry or deliberately
+re-record with `--baseline`. With a `max` present the invariant degrades to max-only enforcement, and
+baseline tampering vs git is the meta-ratchet's job. Three invariants here map to the k10s tenets:
 
 | Invariant | Check | k10s tenet |
 |---|---|---|
@@ -130,8 +134,8 @@ node arch-loop.mjs <dir> --fixer "<cmd>" [--invariants f] [--max-iters 3]
 node test-arch-loop.mjs                          # proof: converges on a good fixer, escalates on a stuck one
 ```
 The fixer is a stub in tests; in real use it's a claude session (cwd = the code dir, reads
-`ARCH_GATE_FEEDBACK` / `.arch-feedback.md`) — reusing `prototypes/verification-harness`'s
-watchdog-wrapped session runner. **On escalation the loop does NOT relax the invariant** — a fixer
+`ARCH_GATE_FEEDBACK` / `.arch-feedback.md`) — the pattern comes from the anchor project's
+(now-legacy) verification-harness prototype's watchdog-wrapped session runner. **On escalation the loop does NOT relax the invariant** — a fixer
 that can't satisfy the gate means the change is genuinely incompatible with the architecture, which
 is a human call (the inverse of the behavioral harness's phantom problem: here a stuck loop means
 the *code* is wrong, not the invariant).
@@ -168,7 +172,8 @@ Checks are computed by a per-invariant **engine** (`engine` + `lang` fields):
 
 Built-in check kinds: `struct_field_count`, `switch_case_count`, `magic_index_count`, `forbid_pattern`,
 `oversized_files`, `max_function_lines`, `max_complexity`, `module_fanin`, `scope_diff`, `forbid_path`,
-`time_bomb_tests`, `require_tests`, `dependency_count`, `unlocked_dependencies`, `secret_scan`,
+`time_bomb_tests`, `require_tests`, `require_paths`, `test_signal`, `golden_outputs`,
+`dependency_count`, `unlocked_dependencies`, `secret_scan`,
 `config_relaxations` (see *Beyond structure* below). For anything bespoke, **`ast_grep_rule`** takes a raw
 ast-grep rule object (matched on the top-level dir) and **`ast_grep_tree`** matches the same rule
 **recursively, per file, over the whole tree** — so a project can encode its *own* architectural rules in
@@ -215,7 +220,7 @@ the metric checks are blind to (learned by refactoring real repos where the rot 
 - **`time_bomb_tests`** `{ dirs:['test'] }` — flags tests that invoke git against a **frozen reference**
   (a pinned commit SHA, `git diff <ref>..HEAD`, `--name-only` anti-scope diffs, `git show <sha>`
   byte-identity). These can *only* rot — once HEAD moves past the round they fail regardless of product
-  correctness — so the discipline belongs in a round-aware **gate** (see `anti-scope-gate.sh`), not the
+  correctness — so the discipline belongs in a round-aware **gate script**, not the
   permanent suite. The signal requires *both* a git invocation and a frozen-ref marker, so a product
   SHA-256 hash test that never touches git is not falsely flagged.
 

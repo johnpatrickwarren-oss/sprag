@@ -78,8 +78,17 @@ export function configRelaxations(dir, check) {
   const baseName = check.baseline || 'baseline.json';
   const reasons = [];
 
-  const curInv = parseJSON(currentConfig(dir, invName, from)) || [];
-  const oldInv = parseJSON(fileAtRef(dir, ref, invName));
+  // Fail closed on misconfiguration: a guarded file that exists NEITHER in the current source NOR at
+  // the ref means this check compares nothing to nothing and passes vacuously forever (e.g. the
+  // default 'invariants.json' while the repo scaffolds 'arch-invariants.json'). A file present in the
+  // current source but absent at the ref is legit bootstrap (brand-new config) and stays benign.
+  const curInvRaw = currentConfig(dir, invName, from);
+  const oldInvRaw = fileAtRef(dir, ref, invName);
+  if (curInvRaw == null && oldInvRaw == null) {
+    reasons.push(`invariants file '${invName}' found neither in ${from} nor at ${ref} — this check is guarding nothing (fix check.invariants)`);
+  }
+  const curInv = parseJSON(curInvRaw) || [];
+  const oldInv = parseJSON(oldInvRaw);
   if (Array.isArray(oldInv)) {
     const newById = new Map(curInv.map((i) => [i.id, i]));
     for (const old of oldInv) {
@@ -89,11 +98,17 @@ export function configRelaxations(dir, check) {
     }
   }
 
-  // Ratchet ids still present in the current config — a baseline entry vanishing for one of these drops
-  // its floor silently (a removed entry for an already-removed invariant is benign, flagged above).
-  const ratchetIds = new Set(curInv.filter((i) => i && i.mode === 'ratchet').map((i) => i.id));
-  const curBase = parseJSON(currentConfig(dir, baseName, from)) || {};
-  const oldBase = parseJSON(fileAtRef(dir, ref, baseName));
+  // Ratchet/floor ids still present in the current config — a baseline entry vanishing for one of
+  // these drops its reference silently (a removed entry for an already-removed invariant is benign,
+  // flagged above). Floors are the inverse ratchet; losing their baseline is the same silent drop.
+  const ratchetIds = new Set(curInv.filter((i) => i && (i.mode === 'ratchet' || i.mode === 'floor')).map((i) => i.id));
+  const curBaseRaw = currentConfig(dir, baseName, from);
+  const oldBaseRaw = fileAtRef(dir, ref, baseName);
+  if (curBaseRaw == null && oldBaseRaw == null && ratchetIds.size) {
+    reasons.push(`baseline file '${baseName}' found neither in ${from} nor at ${ref} while ratchet/floor invariants are active — this check is guarding nothing (fix check.baseline or record a baseline)`);
+  }
+  const curBase = parseJSON(curBaseRaw) || {};
+  const oldBase = parseJSON(oldBaseRaw);
   if (oldBase && typeof oldBase === 'object') {
     for (const [id, ov] of Object.entries(oldBase)) {
       if (typeof ov !== 'number') continue;
