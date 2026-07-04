@@ -97,10 +97,43 @@ const relax = (dir, invariants, baseline) => { writeFileSync(join(dir, 'guarded.
 { const d = repo(BASE_INV, { r1: 5 }); relax(d, [{ ...BASE_INV[0], max: 20 }]);
   const r = run(d); expect('raised top-level max (10 -> 20) BLOCKED', r.code === 3 && /max 10 -> 20/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
-// a non-`max` numeric field changing must NOT be read as a relaxation (maxFields filters to max* numerics)
+// a non-`max` numeric field changing is a RESIDUAL change — direction unverifiable, so it blocks
+// (and must NOT be misreported as a raised threshold: maxFields still filters to max* numerics)
 { const d = repo([{ ...BASE_INV[0], check: { kind: 'oversized_files', maxLines: 400, weight: 5 } }], { r1: 5 });
   relax(d, [{ ...BASE_INV[0], check: { kind: 'oversized_files', maxLines: 400, weight: 9 } }]);
-  const r = run(d); expect('non-max numeric field change PASSES (maxFields filter)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+  const r = run(d); expect('non-max numeric field change BLOCKED as residual (not as raised threshold)', r.code === 3 && /check\.weight modified/.test(r.out) && !/weight.*raised/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// ── residual-check hardening: the regex-narrowing bypass class (found via anchor-guard) ───────────
+// narrow a forbid_path regex (drop one forbidden package) — no threshold moves, gate gets weaker
+{ const inv0 = [{ id: 'iso', intent: 'model SDKs only under src/author', check: { kind: 'forbid_import', path: '@anthropic-ai/sdk|openai|@google/genai', dirs: ['src'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, path: '@anthropic-ai/sdk|openai' } }]);
+  const r = run(d); expect('narrowed forbid_path regex BLOCKED', r.code === 3 && /check\.path modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// shrink the scanned dirs list — the rule now sees less of the repo
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai', dirs: ['src', 'lib'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, dirs: ['src'] } }]);
+  const r = run(d); expect('shrunk check.dirs BLOCKED', r.code === 3 && /check\.dirs modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// ADD a residual field (`on:` narrows which switches are counted) — also blocked
+{ const inv0 = [{ id: 'sw', intent: 'x', check: { kind: 'switch_case_count', maxCases: 5 }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, on: 'kind' } }]);
+  const r = run(d); expect('added check.on filter BLOCKED', r.code === 3 && /check\.on added/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// unchanged residual fields with a LOWERED threshold still pass (strictly-forward stays frictionless)
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai', dirs: ['src'], maxHits: 4 }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, maxHits: 2 } }]);
+  const r = run(d); expect('lowered threshold with unchanged residual fields PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// residual change is still overridable via the visible escape hatch
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai|@google/genai', dirs: ['src'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, path: 'openai' } }]);
+  const r = run(d, { ARCH_ALLOW_RELAX: '1' });
+  expect('residual change permitted by ARCH_ALLOW_RELAX but PRINTED', r.code === 0 && /PASS/.test(r.out) && /check\.path modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// dropping `mode: floor` removes the lower bound — blocked even though enforces() ignores floors
+{ const FLOOR_INV = [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, mode: 'floor', severity: 'block' }];
+  const d = repo(FLOOR_INV, { f1: 5 }); relax(d, [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, severity: 'block' }], { f1: 5 });
+  const r = run(d); expect('mode floor removed BLOCKED', r.code === 3 && /floor constraint dropped/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
 // removing a baseline floor for a NON-ratchet invariant must NOT flag (only still-active ratchets do)
 { const inv = [{ id: 'r2', intent: 'x', check: { kind: 'unlocked_dependencies' }, max: 0, severity: 'block' }]; // absolute, not ratchet
@@ -148,5 +181,5 @@ const relax = (dir, invariants, baseline) => { writeFileSync(join(dir, 'guarded.
   const r = spawnSync('node', [GATE, d, '--invariants', metaNoAgainst], { encoding: 'utf8' });
   expect('against defaults to HEAD (omitted) still BLOCKS', r.status === 3 && /maxLines 400 -> 800/.test((r.stdout || '') + (r.stderr || '')), `exit ${r.status}`); }
 
-console.log(failed === 0 ? '\nPASS: meta-ratchet blocks config/baseline relaxation (incl. exemption-growth, floor-removal, staged, dropped-enforcement, top-level-max); forward changes & override pass ✅' : `\nFAIL: ${failed}`);
+console.log(failed === 0 ? '\nPASS: meta-ratchet blocks config/baseline relaxation (incl. exemption-growth, floor-removal, staged, dropped-enforcement, top-level-max, residual check changes like regex-narrowing/dirs-shrink); forward changes & override pass ✅' : `\nFAIL: ${failed}`);
 process.exit(failed ? 1 : 0);

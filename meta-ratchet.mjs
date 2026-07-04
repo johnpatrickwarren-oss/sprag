@@ -37,6 +37,27 @@ const enforces = (inv) => typeof inv.max === 'number' || inv.mode === 'ratchet';
 // them widens scope; `allow`/`exclude` are exemption lists. Any ADDED entry is a relaxation.
 const EXEMPTION_KEYS = ['allow', 'exclude', 'allowed', 'allowedDirs'];
 
+// Everything in a check EXCEPT the directionally-analyzed fields (numeric max* ceilings, exemption
+// lists). For these residual fields — path regexes, dirs/paths scopes, struct rules, `on` subjects —
+// no direction can be inferred: a "narrowed" forbid_path regex or a shrunk dirs list weakens the gate
+// while looking like an innocent edit. So ANY difference here counts as a relaxation (the reviewed
+// escape hatch is ARCH_ALLOW_RELAX=1, still printed, never silent).
+function residualCheck(check) {
+  const out = {};
+  for (const [k, v] of Object.entries(check || {})) {
+    if (/^max/i.test(k) && typeof v === 'number') continue; // handled by maxFields
+    if (EXEMPTION_KEYS.includes(k)) continue;               // handled by exemption-growth
+    out[k] = v;
+  }
+  return out;
+}
+// Order-independent deep equality via canonical serialization (object keys sorted at every level).
+function canonical(v) {
+  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+  return JSON.stringify(v);
+}
+
 // Every way `inv` (new) is weaker than `old` (same id), as human-readable reasons.
 function invariantRelaxations(id, old, inv) {
   const out = [];
@@ -58,6 +79,19 @@ function invariantRelaxations(id, old, inv) {
     const oldSet = new Set(Array.isArray(old.check?.[k]) ? old.check[k] : []);
     const added = newArr.filter((x) => !oldSet.has(x));
     if (added.length) out.push(`[${id}] check.${k} exempts more: +${added.join(', ')}`);
+  }
+  // Residual check fields: any add/remove/modify is a relaxation — a narrowed forbid_path regex,
+  // a shrunk dirs list, an added `on:` filter all let more through with no threshold ever moving.
+  const or = residualCheck(old.check), nr = residualCheck(inv.check);
+  for (const k of new Set([...Object.keys(or), ...Object.keys(nr)])) {
+    if (canonical(or[k]) === canonical(nr[k])) continue;
+    const what = !(k in or) ? 'added' : !(k in nr) ? 'removed' : 'modified';
+    out.push(`[${id}] check.${k} ${what} (non-threshold change — direction unverifiable, treated as relaxation)`);
+  }
+  // A floor is the inverse ratchet (metric must stay ABOVE baseline); swapping or dropping the mode
+  // removes that lower bound. enforces() only covers max/ratchet, so catch floor-removal explicitly.
+  if (old.mode === 'floor' && inv.mode !== 'floor') {
+    out.push(`[${id}] mode floor -> ${inv.mode ?? 'removed'} (floor constraint dropped)`);
   }
   return out;
 }
