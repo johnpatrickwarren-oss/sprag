@@ -3,14 +3,16 @@ name: publish
 # merges that don't bump the version are no-ops (no failed republish, no duplicate releases). Release flow:
 # bump the version in a PR (`npm version patch`) -> merge -> this ships it. No hand-running `npm publish`.
 #
-# One-time setup: add a repo secret NPM_TOKEN — an npm "Automation" access token (bypasses 2FA for CI).
+# Auth is npm TRUSTED PUBLISHING (OIDC): npmjs.com > package Settings > Trusted Publisher points at this
+# repo + workflow file, and npm mints short-lived credentials from the runner's OIDC identity. No token,
+# no secret, nothing to expire or leak. Provenance is attested automatically on this path.
 on:
   push:
     branches: [main]
 
 permissions:
   contents: read
-  id-token: write          # npm provenance attestation (supply-chain proof — fitting for a gate tool)
+  id-token: write          # OIDC: both trusted publishing AND the provenance attestation hang off this
 
 concurrency:
   group: npm-publish
@@ -24,7 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
+      - run: npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1 (node 20 bundles 10.x)
       - run: npm ci
       - run: npm test          # don't ship a broken gate
       - name: Publish if the version is new
@@ -37,5 +39,3 @@ jobs:
             echo "publishing $NAME@$VER"
             npm publish --provenance --access public
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
