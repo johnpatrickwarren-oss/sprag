@@ -250,9 +250,11 @@ suppression-aware:
     *meta-ratchet*). The config + baseline may only move **forward** (stricter) vs a git ref. It blocks
     every way an agent can make a violation vanish without fixing the code: a raised `max`, dropped
     rule, downgraded severity, raised baseline, a **removed baseline floor** for a still-active rule,
-    or a **grown exemption list** (adding the hallucinated dep to `allow`, the new dir to `allowed`,
-    the untested module to `exclude`). Because the rule lives in the set it guards, deleting it counts
-    too. In a pre-commit hook, `from: "index"` checks what's actually being **committed** (the staged
+    a **grown exemption list** (adding the hallucinated dep to `allow`, the new dir to `allowed`,
+    the untested module to `exclude`), or **any other edit to a check's fields** — a narrowed
+    `forbid_import` path regex, a shrunk `dirs` scope, an added `on:` filter. For those residual
+    fields no direction can be inferred, so *any* change counts as a relaxation. Because the rule
+    lives in the set it guards, deleting it counts too. In a pre-commit hook, `from: "index"` checks what's actually being **committed** (the staged
     config) — closing the stage-a-relaxation-then-revert-the-working-file trick. A deliberate, reviewed
     loosening goes through `ARCH_ALLOW_RELAX=1` — still printed, never silent. Together with fail-closed
     these stop the gate becoming a no-op either by accident (dead engine) or on purpose (relaxed config).
@@ -312,7 +314,7 @@ Test files are auto-skipped when they use the `.test.`/`.spec.` convention; use 
 
 ## Tests
 
-**`npm test` runs every `test-*.mjs` suite** (36 at the time of writing), covering: gate+ratchet+scope, pre-commit hook, AI-loop
+**`npm test` runs every `test-*.mjs` suite** (37 at the time of writing), covering: gate+ratchet+scope, pre-commit hook, AI-loop
 (converge/escalate), debt-trend, the generic God-file/God-function/fan-in checks, the custom
 `ast_grep_rule` DSL, `init` scaffolding, real-AST on TypeScript / Go (incl. goroutine-mutation) /
 Python, scope-dirs, and a **dogfood** suite that runs the gate on its own source (the tool has no God
