@@ -61,6 +61,13 @@ export function isSkippedDir(name) {
   return SKIP_DIRS.has(name) || name.endsWith('.egg-info');
 }
 
+// Line count without the trailing-newline phantom: split('\n') on a newline-TERMINATED file counts
+// one extra "line", so a file of exactly maxLines lines would false-flag. (Ratchet baselines
+// self-correct — both sides use this same counter.)
+export function lineCount(src) {
+  return src.split('\n').length - (src.endsWith('\n') ? 1 : 0);
+}
+
 // oversized_files (generic, language-agnostic, no per-project tuning): count source files whose
 // line count exceeds maxLines — the "God file" smell. Recurses, skipping deps/vcs/generated.
 const SRC_EXTS = ['.go', '.ts', '.tsx', '.js', '.mjs', '.jsx', '.py', '.rs', '.java', '.rb', '.sh'];
@@ -76,7 +83,7 @@ export function oversizedFilesCount(dir, maxLines) {
       if (st.isDirectory()) { walk(p); continue; }
       if (!SRC_EXTS.some((e) => name.endsWith(e)) || isGeneratedFile(p)) continue;
       if (tracked && !tracked.has(pathResolve(p))) continue;
-      if (readFileSync(p, 'utf8').split('\n').length > maxLines) n++;
+      if (lineCount(readFileSync(p, 'utf8')) > maxLines) n++;
     }
   };
   walk(dir);
@@ -165,7 +172,6 @@ export function forbidPathRefCount(dir, check, invId) {
 // they belong in a round-aware GATE, not the permanent suite. Deterministic; flags whole files. The
 // signal requires BOTH a git invocation AND a frozen-ref marker (so a product SHA-256 hash test that
 // never touches git is not flagged). check: { dirs:['test'] }. Suppression-aware.
-const TEST_EXTS = ['.test.ts', '.test.tsx', '.test.js', '.test.mjs', '.test.cjs', '.spec.ts', '.spec.js'];
 export function timeBombTestCount(dir, check, invId) {
   if (!dir || !existsSync(dir)) return 0;
   const roots = (check.dirs || ['test']).map((d) => join(dir, d)).filter((p) => existsSync(p));
@@ -180,7 +186,9 @@ export function timeBombTestCount(dir, check, invId) {
       const p = join(d, name);
       const st = statSync(p);
       if (st.isDirectory()) { walk(p); continue; }
-      if (!TEST_EXTS.some((e) => name.endsWith(e)) || isGeneratedFile(p)) continue;
+      // testCovers knows every supported test-naming convention (JS .test./.spec., Go _test.go,
+      // Python test_*.py / _test.py) — was a JS-only suffix list, silently scoring 0 for Go/Python.
+      if (testCovers(name) === null || isGeneratedFile(p)) continue;
       if (tracked && !tracked.has(pathResolve(p))) continue;
       const raw = readFileSync(p, 'utf8');
       if (supRe && supRe.test(raw)) continue;
@@ -327,7 +335,7 @@ function readJSON(p) { try { return JSON.parse(readFileSync(p, 'utf8')); } catch
 
 // Declared dependency NAMES of a manifest (npm package.json / Go go.mod / pip requirements.txt).
 // `groups` only applies to package.json; go.mod & requirements.txt have no group concept.
-function declaredDeps(manifestPath, groups) {
+export function declaredDeps(manifestPath, groups) {
   const base = manifestPath.replace(/^.*\//, '');
   const names = new Set();
   if (base === 'package.json') {
@@ -408,4 +416,75 @@ export function unlockedDependencyCount(dir, check) {
     if (!locked.has(name) && !allow.has(name)) n++;
   }
   return n;
+}
+
+// dependency_allowlist (dependency IDENTITY, S3): declared deps NOT in the human-authored `allow`
+// list. dependency_count gates surface SIZE (misses a same-count swap); unlocked_dependencies gates
+// lockfile RESOLUTION (misses a REGISTERED typosquat, which installs and locks cleanly). This gates
+// identity: a new dep is blocked until explicitly admitted — and because `allow` is a meta-ratchet
+// EXEMPTION_KEY, admission is itself an on-the-record relaxation (ARCH_ALLOW_RELAX=1), never silent.
+// Deterministic + offline (no registry call — existence checks are the WEAK mitigation: an attacker
+// can register the hallucinated name). Use `max: 0`. check:
+// { manifest?: 'package.json', include?: [...groups], allow: [names] }.
+export function disallowedDependencyCount(dir, check) {
+  if (!dir) return 0;
+  const manifest = join(dir, check.manifest || 'package.json');
+  if (!existsSync(manifest)) return 0; // inert until a manifest exists (like unlocked_dependencies)
+  const allow = new Set(check.allow || []);
+  let n = 0;
+  for (const name of declaredDeps(manifest, check.include || ['dependencies', 'devDependencies', 'optionalDependencies'])) {
+    if (!allow.has(name)) n++;
+  }
+  return n;
+}
+
+// ── duplicate_blocks: the clone ratchet (C1) ─────────────────────────────────────
+// Regenerate-rather-than-reuse is the signature LLM failure: near-identical logic accumulates while
+// every individual copy passes the length/complexity gates (GitClear 2026: duplicated blocks +81%
+// 2023→2026, refactoring −70% — workflow-driven, so it does NOT improve with model generation).
+// Metric: source LINES covered by any >=minLines window of normalized lines that occurs more than
+// once in the tree (within or across files). Whitespace-normalized exact clones (Type-1) — what the
+// copy/paste measurements measure; AST-token (Type-2) normalization is future work. Deterministic,
+// offline, no deps. Like other metric ratchets, "suppression" = deliberate re-baseline; `exclude`
+// (regex on the path) drops fixtures/vendored code. check: { minLines?: 5, dirs?: ['.'], exclude? }.
+const COMMENT_ONLY = /^(\/\/|\/\*|\*\/|\*|#|--)/;
+function normalizedLines(p) {
+  const keep = [];
+  readFileSync(p, 'utf8').split('\n').forEach((raw, i) => {
+    const t = raw.trim().replace(/\s+/g, ' ');
+    if (t && !COMMENT_ONLY.test(t)) keep.push({ norm: t, line: i });
+  });
+  return keep;
+}
+export function duplicateBlockLineCount(dir, check) {
+  if (!dir || !existsSync(dir)) return 0;
+  const minLines = check.minLines ?? 5;
+  const excludeRe = check.exclude ? new RegExp(check.exclude) : null;
+  const roots = (check.dirs || ['.']).map((d) => join(dir, d)).filter((p) => existsSync(p));
+  const tracked = gitTrackedSet(dir);
+  const files = []; // { keep: [{norm, line}], dup: Set<line> }
+  const walk = (d) => {
+    for (const name of readdirSync(d)) {
+      if (isSkippedDir(name)) continue;
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) { walk(p); continue; }
+      if (!SRC_EXTS.some((e) => name.endsWith(e)) || isGeneratedFile(p)) continue;
+      if (tracked && !tracked.has(pathResolve(p))) continue;
+      if (excludeRe && excludeRe.test(p)) continue;
+      files.push({ keep: normalizedLines(p), dup: new Set() });
+    }
+  };
+  for (const r of roots) walk(r);
+  const mark = (f, s) => { for (let j = 0; j < minLines; j++) f.dup.add(f.keep[s + j].line); };
+  const seen = new Map(); // window text -> [file, start] (first sighting), or null once marked
+  for (const f of files) {
+    for (let s = 0; s + minLines <= f.keep.length; s++) {
+      const key = f.keep.slice(s, s + minLines).map((k) => k.norm).join('\n');
+      const prev = seen.get(key);
+      if (prev === undefined) { seen.set(key, [f, s]); continue; }
+      if (prev !== null) { mark(prev[0], prev[1]); seen.set(key, null); } // 2nd sighting: mark the 1st too
+      mark(f, s);
+    }
+  }
+  return files.reduce((n, f) => n + f.dup.size, 0);
 }

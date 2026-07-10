@@ -16,18 +16,25 @@
 //   --cwd         Working dir for the test command (default: the repo root).
 //   --exclude G   Comma-separated path globs to skip (e.g. 'corpus/**,test-*.mjs') — fixtures + tests
 //                 the .test./.spec. heuristic misses. `*` = within a segment, `**` = across segments.
-import { readdirSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readdirSync, statSync, readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const argv = process.argv.slice(2);
-const dir = argv.find((a) => !a.startsWith('--'));
+// First positional = <dir>: skip value-taking flags AND their values, so `--since main <dir>`
+// can't have 'main' mistaken for the dir.
+const VALUE_OPTS = new Set(['--test', '--since', '--threshold', '--max-mutants', '--cwd', '--exclude']);
+const dir = (() => { for (let i = 0; i < argv.length; i++) { const a = argv[i]; if (VALUE_OPTS.has(a)) i++; else if (!a.startsWith('--')) return a; } return null; })();
 const opt = (n, d) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : d; };
 const has = (n) => argv.includes(n);
 const TEST = opt('--test');
 if (!dir || !TEST) { console.error('usage: arch mutate <dir> --test "<cmd>" [--since <ref>] [--all] [--threshold 60] [--max-mutants 200] [--cwd <d>] [--exclude <globs>]'); process.exit(64); }
 const threshold = parseFloat(opt('--threshold', '60'));
 const maxMutants = parseInt(opt('--max-mutants', '200'), 10);
+// Validate numerics LOUDLY: `score < NaN` is always false, so a garbage --threshold would silently
+// disable the gate (every score "passes") — the no-op-gate failure mode again.
+if (!Number.isFinite(threshold)) { console.error(`mutate: --threshold must be a number (got '${opt('--threshold', '60')}')`); process.exit(64); }
+if (!Number.isFinite(maxMutants) || maxMutants <= 0) { console.error(`mutate: --max-mutants must be a positive integer (got '${opt('--max-mutants', '200')}')`); process.exit(64); }
 const gitTop = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 const repoRoot = gitTop.status === 0 ? gitTop.stdout.trim() : dir;
 const cwd = opt('--cwd', repoRoot);
@@ -63,9 +70,19 @@ if (has('--all')) {
   // Fail LOUDLY on a git error (e.g. an unfetched ref in CI). Conflating "git couldn't resolve the
   // base" with "no files changed" would make the gate silently pass — worse than no gate.
   if (r.status !== 0) { console.error(`mutate: 'git diff --name-only ${ref}' failed (exit ${r.status}). Is '${ref}' fetched? ${(r.stderr || '').trim()}`); process.exit(64); }
-  const dirAbs = resolve(dir); // git paths are repo-relative -> absolute; the dir scope must be too (dir='.' is the whole repo)
-  targets = (r.stdout || '').split('\n').filter(Boolean).map((f) => join(repoRoot, f))
-    .filter((p) => p.startsWith(dirAbs) && existsSync(p) && SRC.some((e) => p.endsWith(e)) && !isTest(p) && !isGen(p) && !excluded(p));
+  // git paths are repo-relative -> absolute; the dir scope must be too (dir='.' is the whole repo).
+  // realpath the scope dir: `git rev-parse --show-toplevel` returns the REAL path (e.g.
+  // /private/tmp on macOS), so an un-realpathed scope (/tmp/...) would match nothing and the run
+  // would silently no-op. Match on a path-separator boundary so a sibling dir sharing the raw
+  // string prefix (src vs src-other/) cannot leak into the scope.
+  let dirAbs = resolve(dir);
+  try { dirAbs = realpathSync(dirAbs); } catch { /* keep resolve()d path if it can't be realpathed */ }
+  const changed = (r.stdout || '').split('\n').filter(Boolean);
+  targets = changed.map((f) => join(repoRoot, f))
+    .filter((p) => (p === dirAbs || p.startsWith(dirAbs + '/')) && existsSync(p) && SRC.some((e) => p.endsWith(e)) && !isTest(p) && !isGen(p) && !excluded(p));
+  // Loud, not silent: a non-empty diff that the dir scope filtered down to nothing is worth a
+  // note (the classic wrong-<dir> mistake) — distinct from "nothing changed at all".
+  if (!targets.length && changed.length) console.error(`mutate: NOTE ${changed.length} changed file(s) vs ${ref}, but none are mutable source under ${dirAbs} (wrong <dir>?).`);
 }
 if (!targets.length) { console.log('mutate: no changed source files (use --all, or --since <ref>). nothing to mutate.'); process.exit(0); }
 

@@ -94,12 +94,21 @@ export function astgrepMetric(inv, src) {
     return cls.findAll({ rule: { kind: 'public_field_definition' } }).length
       + cls.findAll({ rule: { kind: 'property_signature' } }).length;
   }
-  if (c.kind === 'switch_case_count') {
-    const sw = root.findAll({ rule: { kind: isGo ? 'expression_switch_statement' : 'switch_statement' } });
-    if (!sw.length) return 0;
-    return sw[0].findAll({ rule: { kind: isGo ? 'expression_case' : 'switch_case' } }).length;
-  }
+  if (c.kind === 'switch_case_count') return switchCaseCount(root, c, isGo);
   throw new Error(`ast-grep: unknown check kind ${c.kind}`);
+}
+
+// switch_case_count: honor the declared dispatch expression (`on:`) — count only switches whose
+// subject matches (mirrors the heuristic engine) instead of indexing the FIRST switch in the
+// concatenated source (which made the metric track whatever switch happened to sort first).
+// Without `on`, sum over every switch (total dispatch branching), never just sw[0].
+function switchCaseCount(root, c, isGo) {
+  const sw = root.findAll({ rule: { kind: isGo ? 'expression_switch_statement' : 'switch_statement' } });
+  const subject = (n) => (n.field('value')?.text() ?? '').replace(/^\((.*)\)$/s, '$1').trim();
+  const matching = c.on ? sw.filter((n) => subject(n) === c.on) : sw;
+  let total = 0;
+  for (const s of matching) total += s.findAll({ rule: { kind: isGo ? 'expression_case' : 'switch_case' } }).length;
+  return total;
 }
 
 // Shared per-language function-node kinds (used by the recursive God-function + complexity walkers
@@ -212,6 +221,59 @@ export function complexFunctionCount(dir, maxComplexity, lang, invId) {
         for (const bp of bools) cx += fn.findAll({ rule: { pattern: bp } }).length;
         if (cx <= maxComplexity) continue;
         const sl = fn.range().start.line; // suppression on the function line OR the line directly above
+        if (supRe && (supRe.test(lines[sl] || '') || supRe.test(lines[sl - 1] || ''))) continue;
+        over++;
+      }
+    }
+  });
+  return over;
+}
+
+// Nesting-structure node kinds per language — the DEPTH axis (max_nesting_depth). NOT the same set
+// as DECISION_KINDS: short-circuit booleans don't nest, and a chained decision (TS/JS `else if`,
+// Go `else if`, Python `elif`) stays at ONE level, mirroring SonarQube cognitive complexity's
+// treatment. max_complexity counts branches FLAT (a 15-case switch ≈ five nested ifs); this check
+// catches the redistribution pattern complexity misses — and decomposing by complexity tends to
+// redistribute branches INTO depth, so the two gates pair.
+const NESTING_KINDS = {
+  go: ['if_statement', 'for_statement', 'expression_switch_statement', 'type_switch_statement', 'select_statement'],
+  python: ['if_statement', 'for_statement', 'while_statement', 'try_statement', 'with_statement', 'match_statement'],
+  py: ['if_statement', 'for_statement', 'while_statement', 'try_statement', 'with_statement', 'match_statement'],
+  ts: ['if_statement', 'for_statement', 'for_in_statement', 'while_statement', 'do_statement', 'switch_statement', 'try_statement'],
+};
+NESTING_KINDS.js = NESTING_KINDS.ts;
+
+// Max control-structure nesting depth within `fn`. An if_statement hanging off an else (TS/JS: child
+// of else_clause; Go: the parent if_statement's alternative) is a CHAIN, not deeper nesting. Python
+// elif is its own kind (elif_clause, not listed) so it needs no special case. Conservative like
+// complexFunctionCount: depth inside nested closures counts toward the enclosing function.
+function fnNestingDepth(fn, nestKinds) {
+  let maxd = 0;
+  const walk = (node, depth) => {
+    for (const ch of node.children()) {
+      let d = depth;
+      if (nestKinds.has(ch.kind()) && !(ch.kind() === 'if_statement' && (node.kind() === 'else_clause' || node.kind() === 'if_statement'))) d = depth + 1;
+      if (d > maxd) maxd = d;
+      walk(ch, d);
+    }
+  };
+  walk(fn, 0);
+  return maxd;
+}
+
+// max_nesting_depth: count functions nested deeper than maxDepth. Same parse as the god-function and
+// complexity walkers — deterministic, zero model cost. Suppression-aware (function line or line above).
+export function deepFunctionCount(dir, maxDepth, lang, invId) {
+  const fnKinds = FN_KINDS[lang] || FN_KINDS.ts;
+  const nestKinds = new Set(NESTING_KINDS[lang] || NESTING_KINDS.ts);
+  const supRe = invId && new RegExp(`anchor:allow\\s+${invId}\\b`);
+  let over = 0;
+  walkParsed(dir, lang, (root, src) => {
+    const lines = src.split('\n');
+    for (const fk of fnKinds) {
+      for (const fn of root.findAll({ rule: { kind: fk } })) {
+        if (fnNestingDepth(fn, nestKinds) <= maxDepth) continue;
+        const sl = fn.range().start.line;
         if (supRe && (supRe.test(lines[sl] || '') || supRe.test(lines[sl - 1] || ''))) continue;
         over++;
       }

@@ -97,21 +97,83 @@ const relax = (dir, invariants, baseline) => { writeFileSync(join(dir, 'guarded.
 { const d = repo(BASE_INV, { r1: 5 }); relax(d, [{ ...BASE_INV[0], max: 20 }]);
   const r = run(d); expect('raised top-level max (10 -> 20) BLOCKED', r.code === 3 && /max 10 -> 20/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
-// a non-`max` numeric field changing must NOT be read as a relaxation (maxFields filters to max* numerics)
+// a non-`max` numeric field changing is a RESIDUAL change — direction unverifiable, so it blocks
+// (and must NOT be misreported as a raised threshold: maxFields still filters to max* numerics)
 { const d = repo([{ ...BASE_INV[0], check: { kind: 'oversized_files', maxLines: 400, weight: 5 } }], { r1: 5 });
   relax(d, [{ ...BASE_INV[0], check: { kind: 'oversized_files', maxLines: 400, weight: 9 } }]);
-  const r = run(d); expect('non-max numeric field change PASSES (maxFields filter)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+  const r = run(d); expect('non-max numeric field change BLOCKED as residual (not as raised threshold)', r.code === 3 && /check\.weight modified/.test(r.out) && !/weight.*raised/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// ── residual-check hardening: the regex-narrowing bypass class (found via anchor-guard) ───────────
+// narrow a forbid_path regex (drop one forbidden package) — no threshold moves, gate gets weaker
+{ const inv0 = [{ id: 'iso', intent: 'model SDKs only under src/author', check: { kind: 'forbid_import', path: '@anthropic-ai/sdk|openai|@google/genai', dirs: ['src'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, path: '@anthropic-ai/sdk|openai' } }]);
+  const r = run(d); expect('narrowed forbid_path regex BLOCKED', r.code === 3 && /check\.path modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// shrink the scanned dirs list — the rule now sees less of the repo
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai', dirs: ['src', 'lib'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, dirs: ['src'] } }]);
+  const r = run(d); expect('shrunk check.dirs BLOCKED', r.code === 3 && /check\.dirs modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// ADD a residual field (`on:` narrows which switches are counted) — also blocked
+{ const inv0 = [{ id: 'sw', intent: 'x', check: { kind: 'switch_case_count', maxCases: 5 }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, on: 'kind' } }]);
+  const r = run(d); expect('added check.on filter BLOCKED', r.code === 3 && /check\.on added/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// unchanged residual fields with a LOWERED threshold still pass (strictly-forward stays frictionless)
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai', dirs: ['src'], maxHits: 4 }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, maxHits: 2 } }]);
+  const r = run(d); expect('lowered threshold with unchanged residual fields PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// residual change is still overridable via the visible escape hatch
+{ const inv0 = [{ id: 'iso', intent: 'x', check: { kind: 'forbid_import', path: 'openai|@google/genai', dirs: ['src'] }, max: 0, severity: 'block' }];
+  const d = repo(inv0, {}); relax(d, [{ ...inv0[0], check: { ...inv0[0].check, path: 'openai' } }]);
+  const r = run(d, { ARCH_ALLOW_RELAX: '1' });
+  expect('residual change permitted by ARCH_ALLOW_RELAX but PRINTED', r.code === 0 && /PASS/.test(r.out) && /check\.path modified/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// dropping `mode: floor` removes the lower bound — blocked even though enforces() ignores floors
+{ const FLOOR_INV = [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, mode: 'floor', severity: 'block' }];
+  const d = repo(FLOOR_INV, { f1: 5 }); relax(d, [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, severity: 'block' }], { f1: 5 });
+  const r = run(d); expect('mode floor removed BLOCKED', r.code === 3 && /floor constraint dropped/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
 // removing a baseline floor for a NON-ratchet invariant must NOT flag (only still-active ratchets do)
 { const inv = [{ id: 'r2', intent: 'x', check: { kind: 'unlocked_dependencies' }, max: 0, severity: 'block' }]; // absolute, not ratchet
   const d = repo(inv, { r2: 3 }); relax(d, inv, {}); // r2 stays, its baseline entry goes
   const r = run(d); expect('baseline removal for a NON-ratchet invariant PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
 
-// missing baseline file at the ref (null oldBase) must be handled, not crash
+// baseline file missing EVERYWHERE (worktree + ref) while ratchets are active: the meta-ratchet used
+// to skip silently (null oldBase -> vacuous pass) — the meta-gate's own no-op hole. Now fails closed.
 { const d = mkdtempSync(join(tmpdir(), 'arch-mr-')); git(d, 'init', '-q');
   writeFileSync(join(d, 'guarded.json'), JSON.stringify(BASE_INV, null, 2)); // no guarded-baseline.json
   git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
-  const r = run(d); expect('missing baseline file PASSES, no crash (null oldBase)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+  const r = run(d); expect('missing baseline file with active ratchets BLOCKS (no crash, fail closed)', r.code === 3 && /guarding nothing/i.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// baseline file missing everywhere but NO ratchet/floor invariants -> PASS (pure-max setups need none)
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  const maxOnly = [{ id: 'r1', intent: 'x', check: { kind: 'oversized_files', maxLines: 400 }, max: 10, severity: 'block' }];
+  git(d, 'init', '-q'); writeFileSync(join(d, 'guarded.json'), JSON.stringify(maxOnly, null, 2));
+  git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  const r = run(d); expect('missing baseline file with a pure-max config still PASSES', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// guarded INVARIANTS file missing from both worktree and ref: the check is pointed at nothing (e.g.
+// default 'invariants.json' while the repo scaffolds 'arch-invariants.json') -> BLOCK, never vacuous
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  git(d, 'init', '-q'); writeFileSync(join(d, 'dummy.txt'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  const r = run(d);
+  expect('guarded invariants file missing everywhere BLOCKS (guarding nothing)', r.code === 3 && /guarding nothing/i.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// brand-new config (exists in worktree, absent at ref) is legit bootstrap -> PASS
+{ const d = mkdtempSync(join(tmpdir(), 'arch-mr-'));
+  git(d, 'init', '-q'); writeFileSync(join(d, 'dummy.txt'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-q', '-m', 'init');
+  writeFileSync(join(d, 'guarded.json'), JSON.stringify(BASE_INV, null, 2));
+  writeFileSync(join(d, 'guarded-baseline.json'), JSON.stringify({ a: 5 }, null, 2));
+  const r = run(d);
+  expect('brand-new guarded config (no prior at ref) still PASSES (bootstrap)', r.code === 0 && /PASS/.test(r.out), `exit ${r.code}: ${r.out}`); }
+
+// a FLOOR invariant's baseline entry vanishing is the same silent drop as a ratchet's -> BLOCK
+{ const FLOOR_INV = [{ id: 'f1', intent: 'x', check: { kind: 'test_signal' }, mode: 'floor', severity: 'block' }];
+  const d = repo(FLOOR_INV, { f1: 5 }); relax(d, FLOOR_INV, {});
+  const r = run(d);
+  expect('floor baseline entry removed BLOCKS (floor dropped)', r.code === 3 && /f1.*removed/i.test(r.out), `exit ${r.code}: ${r.out}`); }
 
 // `against` defaults to HEAD when omitted — still catches a relaxation
 { const metaNoAgainst = writeInv([{ id: 'no-config-relaxation', intent: 'x', check: { kind: 'config_relaxations', invariants: 'guarded.json', baseline: 'guarded-baseline.json' }, max: 0, severity: 'block' }]);
@@ -119,5 +181,5 @@ const relax = (dir, invariants, baseline) => { writeFileSync(join(dir, 'guarded.
   const r = spawnSync('node', [GATE, d, '--invariants', metaNoAgainst], { encoding: 'utf8' });
   expect('against defaults to HEAD (omitted) still BLOCKS', r.status === 3 && /maxLines 400 -> 800/.test((r.stdout || '') + (r.stderr || '')), `exit ${r.status}`); }
 
-console.log(failed === 0 ? '\nPASS: meta-ratchet blocks config/baseline relaxation (incl. exemption-growth, floor-removal, staged, dropped-enforcement, top-level-max); forward changes & override pass ✅' : `\nFAIL: ${failed}`);
+console.log(failed === 0 ? '\nPASS: meta-ratchet blocks config/baseline relaxation (incl. exemption-growth, floor-removal, staged, dropped-enforcement, top-level-max, residual check changes like regex-narrowing/dirs-shrink); forward changes & override pass ✅' : `\nFAIL: ${failed}`);
 process.exit(failed ? 1 : 0);

@@ -3,14 +3,16 @@ name: publish
 # merges that don't bump the version are no-ops (no failed republish, no duplicate releases). Release flow:
 # bump the version in a PR (`npm version patch`) -> merge -> this ships it. No hand-running `npm publish`.
 #
-# One-time setup: add a repo secret NPM_TOKEN — an npm "Automation" access token (bypasses 2FA for CI).
+# Auth is npm TRUSTED PUBLISHING (OIDC): npmjs.com > package Settings > Trusted Publisher points at this
+# repo + workflow file, and npm mints short-lived credentials from the runner's OIDC identity. No token,
+# no secret, nothing to expire or leak. Provenance is attested automatically on this path.
 on:
   push:
     branches: [main]
 
 permissions:
   contents: read
-  id-token: write          # npm provenance attestation (supply-chain proof — fitting for a gate tool)
+  id-token: write          # OIDC: both trusted publishing AND the provenance attestation hang off this
 
 concurrency:
   group: npm-publish
@@ -23,9 +25,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
-      - run: npm ci || npm install
+          node-version: '24'
+      # No `npm install -g npm@…` here, deliberately. Node 24 bundles npm ≥ 11.16, well past the
+      # ≥ 11.5.1 trusted-publishing floor. Overwriting npm with itself broke twice: `npm@latest`
+      # drifted to 12.x (requires node ≥ 22 — EBADENGINE on node 20), and a pinned `npm@12`
+      # self-overwrite left npm missing its internal 'sigstore' module at publish time. The
+      # bundled npm is the deterministic choice.
+      - run: npm ci
       - run: npm test          # don't ship a broken gate
       - name: Publish if the version is new
         run: |
@@ -37,5 +43,3 @@ jobs:
             echo "publishing $NAME@$VER"
             npm publish --provenance --access public
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

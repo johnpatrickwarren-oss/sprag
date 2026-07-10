@@ -1,5 +1,14 @@
 {
   "no-god-files": 0,
   "no-god-functions": 0,
-  "dep-surface": 3
+  "dep-surface": 3,
+  "no-unlocked-deps": 0,
+  "dependency-allowlist": 0,
+  "no-deep-nesting": 0,
+  "no-duplicate-blocks": 394,
+  "no-committed-secrets": 0,
+  "no-new-any": 0,
+  "no-ts-ignore": 0,
+  "no-config-relaxation": 0,
+  "no-config-relaxation-staged": 0
 }

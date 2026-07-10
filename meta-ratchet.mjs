@@ -37,6 +37,27 @@ const enforces = (inv) => typeof inv.max === 'number' || inv.mode === 'ratchet';
 // them widens scope; `allow`/`exclude` are exemption lists. Any ADDED entry is a relaxation.
 const EXEMPTION_KEYS = ['allow', 'exclude', 'allowed', 'allowedDirs'];
 
+// Everything in a check EXCEPT the directionally-analyzed fields (numeric max* ceilings, exemption
+// lists). For these residual fields — path regexes, dirs/paths scopes, struct rules, `on` subjects —
+// no direction can be inferred: a "narrowed" forbid_path regex or a shrunk dirs list weakens the gate
+// while looking like an innocent edit. So ANY difference here counts as a relaxation (the reviewed
+// escape hatch is ARCH_ALLOW_RELAX=1, still printed, never silent).
+function residualCheck(check) {
+  const out = {};
+  for (const [k, v] of Object.entries(check || {})) {
+    if (/^max/i.test(k) && typeof v === 'number') continue; // handled by maxFields
+    if (EXEMPTION_KEYS.includes(k)) continue;               // handled by exemption-growth
+    out[k] = v;
+  }
+  return out;
+}
+// Order-independent deep equality via canonical serialization (object keys sorted at every level).
+function canonical(v) {
+  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+  return JSON.stringify(v);
+}
+
 // Every way `inv` (new) is weaker than `old` (same id), as human-readable reasons.
 function invariantRelaxations(id, old, inv) {
   const out = [];
@@ -59,6 +80,19 @@ function invariantRelaxations(id, old, inv) {
     const added = newArr.filter((x) => !oldSet.has(x));
     if (added.length) out.push(`[${id}] check.${k} exempts more: +${added.join(', ')}`);
   }
+  // Residual check fields: any add/remove/modify is a relaxation — a narrowed forbid_path regex,
+  // a shrunk dirs list, an added `on:` filter all let more through with no threshold ever moving.
+  const or = residualCheck(old.check), nr = residualCheck(inv.check);
+  for (const k of new Set([...Object.keys(or), ...Object.keys(nr)])) {
+    if (canonical(or[k]) === canonical(nr[k])) continue;
+    const what = !(k in or) ? 'added' : !(k in nr) ? 'removed' : 'modified';
+    out.push(`[${id}] check.${k} ${what} (non-threshold change — direction unverifiable, treated as relaxation)`);
+  }
+  // A floor is the inverse ratchet (metric must stay ABOVE baseline); swapping or dropping the mode
+  // removes that lower bound. enforces() only covers max/ratchet, so catch floor-removal explicitly.
+  if (old.mode === 'floor' && inv.mode !== 'floor') {
+    out.push(`[${id}] mode floor -> ${inv.mode ?? 'removed'} (floor constraint dropped)`);
+  }
   return out;
 }
 
@@ -78,8 +112,17 @@ export function configRelaxations(dir, check) {
   const baseName = check.baseline || 'baseline.json';
   const reasons = [];
 
-  const curInv = parseJSON(currentConfig(dir, invName, from)) || [];
-  const oldInv = parseJSON(fileAtRef(dir, ref, invName));
+  // Fail closed on misconfiguration: a guarded file that exists NEITHER in the current source NOR at
+  // the ref means this check compares nothing to nothing and passes vacuously forever (e.g. the
+  // default 'invariants.json' while the repo scaffolds 'arch-invariants.json'). A file present in the
+  // current source but absent at the ref is legit bootstrap (brand-new config) and stays benign.
+  const curInvRaw = currentConfig(dir, invName, from);
+  const oldInvRaw = fileAtRef(dir, ref, invName);
+  if (curInvRaw == null && oldInvRaw == null) {
+    reasons.push(`invariants file '${invName}' found neither in ${from} nor at ${ref} — this check is guarding nothing (fix check.invariants)`);
+  }
+  const curInv = parseJSON(curInvRaw) || [];
+  const oldInv = parseJSON(oldInvRaw);
   if (Array.isArray(oldInv)) {
     const newById = new Map(curInv.map((i) => [i.id, i]));
     for (const old of oldInv) {
@@ -89,11 +132,17 @@ export function configRelaxations(dir, check) {
     }
   }
 
-  // Ratchet ids still present in the current config — a baseline entry vanishing for one of these drops
-  // its floor silently (a removed entry for an already-removed invariant is benign, flagged above).
-  const ratchetIds = new Set(curInv.filter((i) => i && i.mode === 'ratchet').map((i) => i.id));
-  const curBase = parseJSON(currentConfig(dir, baseName, from)) || {};
-  const oldBase = parseJSON(fileAtRef(dir, ref, baseName));
+  // Ratchet/floor ids still present in the current config — a baseline entry vanishing for one of
+  // these drops its reference silently (a removed entry for an already-removed invariant is benign,
+  // flagged above). Floors are the inverse ratchet; losing their baseline is the same silent drop.
+  const ratchetIds = new Set(curInv.filter((i) => i && (i.mode === 'ratchet' || i.mode === 'floor')).map((i) => i.id));
+  const curBaseRaw = currentConfig(dir, baseName, from);
+  const oldBaseRaw = fileAtRef(dir, ref, baseName);
+  if (curBaseRaw == null && oldBaseRaw == null && ratchetIds.size) {
+    reasons.push(`baseline file '${baseName}' found neither in ${from} nor at ${ref} while ratchet/floor invariants are active — this check is guarding nothing (fix check.baseline or record a baseline)`);
+  }
+  const curBase = parseJSON(curBaseRaw) || {};
+  const oldBase = parseJSON(oldBaseRaw);
   if (oldBase && typeof oldBase === 'object') {
     for (const [id, ov] of Object.entries(oldBase)) {
       if (typeof ov !== 'number') continue;

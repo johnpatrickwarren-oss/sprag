@@ -157,6 +157,40 @@
       "tune": "Set `maxComplexity` to your ceiling (10 = McCabe/NIST; 12–15 is a forgiving starter). Ratchet so existing complex functions are grandfathered and only NEW over-complex ones block. A legitimately-branchy-but-cohesive function (a flat dispatch, a parser) is a deliberate `// anchor:allow no-complex-functions: <reason>` — visible, not silent. The number is a convention; the ratchet + suppression are what make it fair. Pairs with / replaces a `max_function_lines` rule."
     },
     {
+      "tenet": "Q2 — Bounded nesting depth (the axis complexity is blind to)",
+      "status": "ready",
+      "id": "no-deep-nesting",
+      "intent": "No function nested deeper than maxDepth control-structure levels. max_complexity counts decision points FLAT — a 15-case switch scores like five nested conditionals — and decomposing by complexity tends to REDISTRIBUTE branches into depth. Depth is what tracks reading effort (SonarQube cognitive complexity's signature weighting), and model evals show it RISES with model capability, so this gate matters more with each generation. Chained decisions (else-if / elif) count as ONE level.",
+      "lang": "ts",
+      "check": {
+        "kind": "max_nesting_depth",
+        "maxDepth": 4
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engine": "ast-grep",
+      "engines": [
+        "ast-grep (Go / TypeScript / JS / Python): per-function max nesting of control structures, same parse as the god-function check — deterministic, no model"
+      ],
+      "tune": "maxDepth 4 is a forgiving starter (Sonar's default nesting warning is 3). Set `lang` to your language. Ratchet grandfathers existing deep functions; only NEW ones block. A legitimately-deep cohesive walk (a matrix traversal) is a `// anchor:allow no-deep-nesting: <reason>` on the function line. Pairs with Q1: complexity catches the flat-but-branchy function, depth catches the redistributed one — run both."
+    },
+    {
+      "tenet": "C1 — Clone ratchet (regenerate-rather-than-reuse can't accumulate)",
+      "status": "ready",
+      "id": "no-duplicate-blocks",
+      "intent": "Duplicated source lines must not grow. Models regenerate rather than reuse, so near-identical logic accumulates across sessions while every individual copy passes the length and complexity gates — the rot mode duplication measurements show at record highs and still rising, driven by stateless-session workflow (NOT fixed by better models). Counts source lines inside any >=minLines run of normalized lines occurring more than once, within or across files.",
+      "check": {
+        "kind": "duplicate_blocks",
+        "minLines": 5
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "deterministic normalized-line window hashing over the source tree — whitespace-blind Type-1 clones, offline, no model, no new deps (AST-token Type-2 normalization is future work)"
+      ],
+      "tune": "minLines 5 matches the common clone-detector default; raise it if boilerplate-heavy code false-aligns. `exclude` (regex on the path) drops fixtures/vendored/generated-by-design code. Ratchet: today's duplication is grandfathered; NEW duplication blocks — the fix is extract-and-reuse, or a deliberate re-baseline on the record. This is also the metric the debt-trend report (`arch trend`) most benefits from tracking."
+    },
+    {
       "tenet": "S1 — Bounded dependency surface (supply chain doesn't grow for free)",
       "status": "ready",
       "id": "dependency-surface",
@@ -189,6 +223,23 @@
         "deterministic: npm package.json vs package-lock.json (lockfile v1 `dependencies` + v2/v3 `packages`) — offline, no model"
       ],
       "tune": "Use an absolute `max: 0` (not a ratchet — you never want even one phantom dep). peerDependencies are excluded by default (the consumer resolves them). A deliberately-unlocked dep (a `file:`/`workspace:`/`link:` local package) goes in `allow: [\"name\"]` — visible in the invariants file, not silent. npm only for now; go.sum / pnpm / yarn lockfiles are a follow-up."
+    },
+    {
+      "tenet": "S3 — Dependency allowlist (identity, not just count and pinning)",
+      "status": "ready",
+      "id": "dependency-allowlist",
+      "intent": "Every declared dependency must be explicitly admitted to a human-authored allowlist. S1 gates surface SIZE (misses a same-count swap); S2 gates lockfile RESOLUTION (misses a REGISTERED typosquat — it installs and locks cleanly, and agentic install loops only catch names that DON'T exist). Package hallucination held at 4.6–6.1% across the 2026 frontier cohort, and registered squats are the residual attack: this closes it offline, with no registry call (existence checks are the weak mitigation — an attacker can register the hallucinated name). Admitting a new dep grows `allow`, which the meta-ratchet counts as a relaxation — so every admission is deliberate and on the record.",
+      "check": {
+        "kind": "dependency_allowlist",
+        "manifest": "package.json",
+        "allow": []
+      },
+      "max": 0,
+      "severity": "block",
+      "engines": [
+        "deterministic manifest parse (npm package.json; Go go.mod; pip requirements.txt) vs the authored allow list — offline, no model, no registry"
+      ],
+      "tune": "Seed `allow` with your current declared deps (`arch init` does this when a package.json is present). Default `include` covers dependencies + devDependencies + optionalDependencies — identity matters everywhere an agent can install to. Use `max: 0`. To admit a new dep: add it to `allow` and run the gate once with ARCH_ALLOW_RELAX=1 (the meta-ratchet prints the admission — visible, never silent). Pair with S1 (size) and S2 (resolution); the three are different axes."
     },
     {
       "tenet": "M1 — Meta-ratchet: the gate guards itself (no silent relaxation)",
@@ -259,6 +310,74 @@
         "ast-grep (TS/JS), recursive per-file — counts comment nodes matching @ts-ignore / @ts-nocheck (not @ts-expect-error)"
       ],
       "tune": "Ratchet so existing directives are grandfathered, new ones block. Migrate a real exception to `@ts-expect-error` (self-removing) or suppress with `// anchor:allow no-ts-ignore: <reason>`."
+    },
+    {
+      "tenet": "E1 — No empty catch (don't swallow errors)",
+      "status": "ready",
+      "id": "no-empty-catch",
+      "intent": "An empty catch block makes a failure signal vanish — the #1 error-masking pattern agents produce under 'make the tests pass' pressure (GitClear 2026: error-masking constructs +47% since 2023). Ratchet toward zero: existing ones are grandfathered, NEW ones block.",
+      "lang": "ts",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "catch_clause", "not": { "has": { "kind": "statement_block", "has": { "nthChild": 1 } } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (TypeScript/JS): catch_clause whose statement_block has no named child — deterministic, no model"
+      ],
+      "tune": "A deliberate no-op catch (a poll loop, a best-effort cleanup) is a `// anchor:allow no-empty-catch: <reason>` on the catch line — visible, not silent. A catch containing only a comment is NOT flagged (the comment is a named child); that's the acceptable escape for self-documenting no-ops."
+    },
+    {
+      "tenet": "E2 — No catch-and-return-null (don't convert failure to absence)",
+      "status": "ready",
+      "id": "no-catch-return-null",
+      "intent": "catch { return null } converts a failure into a plausible-looking absence the caller can't distinguish from 'not found' — the bug surfaces far from its cause. Agents reach for it because it makes the red test green. Ratchet NEW instances to zero.",
+      "lang": "ts",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "catch_clause", "has": { "stopBy": "end", "kind": "return_statement", "has": { "any": [ { "kind": "null" }, { "kind": "undefined" } ] } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (TypeScript/JS): catch_clause containing a return of null/undefined — deterministic, no model"
+      ],
+      "tune": "Where null-on-failure IS the contract (a lookup API), suppress with `// anchor:allow no-catch-return-null: <reason>` on the catch line, or narrow the tenet's `dirs` scope. The rule flags any return-null inside a catch, including after logging — logging then returning null still hides the failure from the CALLER."
+    },
+    {
+      "tenet": "E3 — No except-pass (Python's swallowed error)",
+      "status": "ready",
+      "id": "no-except-pass",
+      "intent": "`except: pass` is Python's empty catch — the failure signal is consumed and nothing happens. Same agent pressure, same rot. Ratchet NEW instances to zero.",
+      "lang": "py",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "block", "inside": { "kind": "except_clause" }, "has": { "kind": "pass_statement" }, "not": { "has": { "nthChild": 2 } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (Python): an except_clause body whose only statement is pass — deterministic, no model"
+      ],
+      "tune": "A deliberate best-effort suppression is `# anchor:allow no-except-pass: <reason>` on the block's first line. Prefer `contextlib.suppress(SpecificError)` for intentional cases — it names what's being swallowed."
+    },
+    {
+      "tenet": "E4 — No swallowed err (Go's discarded error)",
+      "status": "ready",
+      "id": "no-swallowed-err",
+      "intent": "Go has no catch; its swallow patterns are the empty `if err != nil {}` block and the `_ = err` discard. Both make an error path a no-op while looking like handling. Ratchet NEW instances to zero.",
+      "lang": "go",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "any": [ { "pattern": "if err != nil {}" }, { "pattern": "_ = err" } ] }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (Go): empty err-check block or discarded err — deterministic, no model"
+      ],
+      "tune": "A deliberate discard (an io.Closer in a defer) is `// anchor:allow no-swallowed-err: <reason>` on the line. errcheck/golangci-lint cover the broader unchecked-error class; this tenet is the zero-config gate-shaped subset."
     },
     {
       "tenet": "SEC1 — No committed secrets (credentials never enter the tree)",

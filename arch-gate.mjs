@@ -21,9 +21,9 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, weakenedTestFilesCount, dependencyCount, unlockedDependencyCount, missingPathCount } from './metrics.mjs';
+import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, weakenedTestFilesCount, dependencyCount, unlockedDependencyCount, disallowedDependencyCount, duplicateBlockLineCount, missingPathCount } from './metrics.mjs';
 import { secretScanCount } from './secret-scan.mjs';
-import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount } from './ast-engine.mjs';
+import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount, deepFunctionCount } from './ast-engine.mjs';
 import { configRelaxationCount } from './meta-ratchet.mjs';
 import { goldenMismatchCount } from './golden.mjs';
 
@@ -125,6 +125,7 @@ function scopeOutOfBoundsCount(src, check, dir) {
 export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'module_fanin') return moduleFaninCount(dir, inv.check.maxFanin);
   if (inv.check.kind === 'oversized_files') return oversizedFilesCount(dir, inv.check.maxLines);
+  if (inv.check.kind === 'duplicate_blocks') return duplicateBlockLineCount(dir, inv.check);
   if (inv.check.kind === 'forbid_path') return forbidPathRefCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'time_bomb_tests') return timeBombTestCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'require_tests') return untestedModuleCount(dir, inv.check, inv.id);
@@ -133,6 +134,7 @@ export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'require_paths') return missingPathCount(dir, inv.check);
   if (inv.check.kind === 'dependency_count') return dependencyCount(dir, inv.check);
   if (inv.check.kind === 'unlocked_dependencies') return unlockedDependencyCount(dir, inv.check);
+  if (inv.check.kind === 'dependency_allowlist') return disallowedDependencyCount(dir, inv.check);
   if (inv.check.kind === 'config_relaxations') return configRelaxationCount(dir, inv.check);
   if (inv.check.kind === 'secret_scan') return secretScanCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'golden_outputs') return goldenMismatchCount(dir, inv.check);
@@ -144,6 +146,9 @@ export function metricValue(inv, src, dir) {
   }
   if (inv.check.kind === 'max_complexity' && dir && existsSync(dir)) {
     return complexFunctionCount(dir, inv.check.maxComplexity ?? 10, inv.lang || 'ts', inv.id);
+  }
+  if (inv.check.kind === 'max_nesting_depth' && dir && existsSync(dir)) {
+    return deepFunctionCount(dir, inv.check.maxDepth ?? 4, inv.lang || 'ts', inv.id);
   }
   // ast_grep_tree: an author rule matched recursively across the whole tree (vs ast_grep_rule, which
   // only sees the concatenated top-level dir) — powers the type-strictness tenets on a nested src/.
@@ -172,6 +177,14 @@ export function computeViolations(invariants, metrics, baseline) {
     const v = metrics[inv.id];
     const reasons = [];
     if (typeof inv.max === 'number' && v > inv.max) reasons.push(`${v} exceeds absolute max ${inv.max}`);
+    // ratchet/floor need a numeric reference to enforce against. A missing/non-numeric baseline entry
+    // (deleted key, renamed id, clobbered file) used to disable the invariant SILENTLY — the exact
+    // re-baseline-to-grandfather-debt move the gate exists to block. Fail closed when that leaves the
+    // invariant with ZERO enforcement (no absolute max either). With a max present the invariant still
+    // enforces (degraded to max-only), and baseline tampering vs git is the meta-ratchet's job.
+    if ((inv.mode === 'ratchet' || inv.mode === 'floor') && typeof baseline[inv.id] !== 'number' && typeof inv.max !== 'number') {
+      reasons.push(`no numeric baseline entry (${inv.mode} fails closed without a reference — restore the entry or re-record with --baseline)`);
+    }
     if (inv.mode === 'ratchet' && typeof baseline[inv.id] === 'number' && v > baseline[inv.id]) {
       reasons.push(`regressed ${baseline[inv.id]} -> ${v} (ratchet: must not increase)`);
     }
@@ -184,6 +197,13 @@ export function computeViolations(invariants, metrics, baseline) {
   return violations;
 }
 
+// severity semantics: only 'warn' is non-blocking (reported, exit 0); anything else — 'block' or an
+// absent/unknown severity — blocks (fail strict). This is what makes the meta-ratchet's block->warn
+// downgrade defense meaningful: a downgrade WOULD change gate behavior, so guarding it matters.
+export function isBlocking(violations) {
+  return violations.some((v) => (v.severity || 'block') !== 'warn');
+}
+
 function report(dir, invariants, metrics, baseline, violations, suppressionList) {
   console.log(`arch-gate: ${dir}`);
   for (const inv of invariants) {
@@ -194,9 +214,19 @@ function report(dir, invariants, metrics, baseline, violations, suppressionList)
     console.log('Suppressions (auditable — escape hatch is visible, not silent):');
     for (const s of suppressionList) console.log(`  ~ [${s.id}] line ${s.line}: ${s.reason}`);
   }
+  const warns = violations.filter((v) => (v.severity || 'block') === 'warn');
+  const blocking = violations.filter((v) => (v.severity || 'block') !== 'warn');
+  if (warns.length) {
+    console.log('\nWARNINGS (severity "warn" — reported, not blocking):');
+    for (const vio of warns) {
+      console.log(`  ⚠ [${vio.id}] ${vio.reasons.join('; ')}`);
+      console.log(`      intent: ${vio.intent}`);
+    }
+  }
   if (!violations.length) { console.log('PASS: no architectural-invariant violations.'); return; }
+  if (!blocking.length) { console.log('PASS: no blocking violations (warnings above).'); return; }
   console.log('\nBLOCKED — architectural invariant(s) violated:');
-  for (const vio of violations) {
+  for (const vio of blocking) {
     console.log(`  ✗ [${vio.id}] ${vio.reasons.join('; ')}`);
     console.log(`      intent: ${vio.intent}`);
   }
@@ -227,7 +257,7 @@ function main() {
   const baselinePath = baselineIn || BASELINE_PATH;
   const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {};
   const violations = computeViolations(invariants, metrics, baseline);
-  const blocked = violations.length > 0;
+  const blocked = isBlocking(violations);
 
   if (json) {
     process.stdout.write(JSON.stringify({ dir, metrics, baseline, blocked, violations, suppressions: suppressionList }, null, 2) + '\n');

@@ -71,7 +71,7 @@ npm install                                              # ast-grep engines
 node arch.mjs init <src-dir>                             # scaffold generic invariants + baseline (lang auto-detected)
 node arch.mjs check <src-dir> --invariants arch-invariants.json --baseline-in arch-invariants.baseline.json
 node arch.mjs install-hook <repo-dir> <src-rel> arch-invariants.json   # pre-commit gate (blocks new debt vs HEAD)
-node arch.mjs loop  <src-dir> --fixer "<your builder cmd>"             # AI-loop feedback gate
+node arch.mjs loop  <src-dir> --fixer "<your builder cmd>" --invariants arch-invariants.json  # AI-loop feedback gate
 node arch.mjs trend <repo> <src-rel> --invariants arch-invariants.json # debt trend over history
 ```
 
@@ -94,13 +94,21 @@ Exit codes: `0` pass · `3` blocked (rot) · `64` usage.
 
 `invariants.json` declares human-authored invariants; `arch-gate.mjs` computes each metric over the
 codebase and **blocks** on (a) an absolute `max` breach or (b) a `ratchet` regression vs
-`baseline.json` (never-get-worse). Three invariants here map to the k10s tenets:
+`baseline.json` (never-get-worse). The baseline reference **fails closed**: a `ratchet`/`floor`
+invariant with no absolute `max` whose baseline entry is missing or non-numeric (deleted key, renamed
+id, clobbered file) blocks rather than silently un-enforcing — restore the entry or deliberately
+re-record with `--baseline`. With a `max` present the invariant degrades to max-only enforcement, and
+baseline tampering vs git is the meta-ratchet's job. Three invariants here map to the k10s tenets:
 
 | Invariant | Check | k10s tenet |
 |---|---|---|
 | `model-not-god-object` | `Model` struct field count (max 8, ratchet) | god object (1 & 2) |
 | `no-positional-rows` | magic integer-index access (`ra[3]`) count (max 0) | positional fragility (4) |
 | `bounded-dispatch` | `switch m.view` case count (ratchet) | central per-view dispatch (2) |
+
+Per-invariant `severity` defaults to `"block"`; `severity: "warn"` reports the violation without
+blocking (exit 0) — and the meta-ratchet still blocks a silent `block → warn` downgrade, so warn is
+an authored choice, never an agent's escape hatch.
 
 The **ratchet is the key idea**: it blocks the *13th* Model field, not the 30th — catching the
 *trend* as it's introduced, which is what would have flagged k10s at commit ~20 instead of at
@@ -122,12 +130,12 @@ The hook computes the baseline from HEAD on each commit (no manual baseline upke
 **AI-loop feedback gate** — runs the gate; on a block, feeds the violation back to a pluggable
 **fixer** and re-checks, until it passes or escalates:
 ```bash
-node arch-loop.mjs <dir> --fixer "<cmd>" [--max-iters 3]
+node arch-loop.mjs <dir> --fixer "<cmd>" [--invariants f] [--max-iters 3]
 node test-arch-loop.mjs                          # proof: converges on a good fixer, escalates on a stuck one
 ```
 The fixer is a stub in tests; in real use it's a claude session (cwd = the code dir, reads
-`ARCH_GATE_FEEDBACK` / `.arch-feedback.md`) — reusing `prototypes/verification-harness`'s
-watchdog-wrapped session runner. **On escalation the loop does NOT relax the invariant** — a fixer
+`ARCH_GATE_FEEDBACK` / `.arch-feedback.md`) — the pattern comes from the anchor project's
+(now-legacy) verification-harness prototype's watchdog-wrapped session runner. **On escalation the loop does NOT relax the invariant** — a fixer
 that can't satisfy the gate means the change is genuinely incompatible with the architecture, which
 is a human call (the inverse of the behavioral harness's phantom problem: here a stuck loop means
 the *code* is wrong, not the invariant).
@@ -163,9 +171,10 @@ Checks are computed by a per-invariant **engine** (`engine` + `lang` fields):
 - **`heuristic`** (default) — lightweight text/brace parsing of Go-flavored source, no deps (fallback).
 
 Built-in check kinds: `struct_field_count`, `switch_case_count`, `magic_index_count`, `forbid_pattern`,
-`oversized_files`, `max_function_lines`, `max_complexity`, `module_fanin`, `scope_diff`, `forbid_path`,
-`time_bomb_tests`, `require_tests`, `dependency_count`, `unlocked_dependencies`, `secret_scan`,
-`config_relaxations` (see *Beyond structure* below). For anything bespoke, **`ast_grep_rule`** takes a raw
+`oversized_files`, `max_function_lines`, `max_complexity`, `max_nesting_depth`, `duplicate_blocks`,
+`module_fanin`, `scope_diff`, `forbid_path`, `time_bomb_tests`, `require_tests`, `require_paths`,
+`test_signal`, `golden_outputs`, `dependency_count`, `unlocked_dependencies`, `dependency_allowlist`,
+`secret_scan`, `config_relaxations` (see *Beyond structure* below). For anything bespoke, **`ast_grep_rule`** takes a raw
 ast-grep rule object (matched on the top-level dir) and **`ast_grep_tree`** matches the same rule
 **recursively, per file, over the whole tree** — so a project can encode its *own* architectural rules in
 JSON, on a nested `src/`, with no code changes.
@@ -190,6 +199,13 @@ cost as `max_function_lines`.
 
 **Recommended pairing (what `arch init` scaffolds): `max_complexity` is the PRIMARY function gate (~12), `max_function_lines` is a coarse BACKSTOP set high (~150).** They are different axes and neither subsumes the other: a *short, branchy* function (a 40-line, complexity-46 classifier) is invisible to any length rule, while a *long, flat* function (a 200-line data table or sequential builder with few branches) is invisible to complexity. Run both, but set the length bound high so it only catches genuinely-huge-but-flat functions and doesn't fight the complexity gate by flagging clean ~100-line functions. (Length alone is a trap: decomposing by length crushes the worst-complexity tail but tends to *redistribute* branches into more moderate functions rather than remove them — complexity is what actually tracks test/maintenance cost.)
 
+**`max_nesting_depth` is the third axis** (what `arch init` also scaffolds, default 4): complexity counts
+branches *flat* — a 15-case switch scores like five nested conditionals — and decomposing by complexity
+tends to redistribute branches into *depth*. Depth is the axis model evals show **rising with model
+capability** (stronger models write more cognitively complex code), so this gate matters more with each
+generation, not less. Chained decisions (`else if` / `elif`) count as one level, mirroring cognitive-complexity
+semantics, so a flat dispatch chain doesn't false-flag.
+
 What keeps *any* threshold from being tyrannical is the design, not the number:
 **you** author the limit for your codebase, the **ratchet** enforces "never worse" rather than a magic absolute,
 and a legitimate overrun is recorded with an **auditable suppression** (`// anchor:allow <id>: <reason>`) — visible,
@@ -211,7 +227,7 @@ the metric checks are blind to (learned by refactoring real repos where the rot 
 - **`time_bomb_tests`** `{ dirs:['test'] }` — flags tests that invoke git against a **frozen reference**
   (a pinned commit SHA, `git diff <ref>..HEAD`, `--name-only` anti-scope diffs, `git show <sha>`
   byte-identity). These can *only* rot — once HEAD moves past the round they fail regardless of product
-  correctness — so the discipline belongs in a round-aware **gate** (see `anti-scope-gate.sh`), not the
+  correctness — so the discipline belongs in a round-aware **gate script**, not the
   permanent suite. The signal requires *both* a git invocation and a frozen-ref marker, so a product
   SHA-256 hash test that never touches git is not falsely flagged.
 
@@ -226,6 +242,24 @@ suppression-aware:
   `unlocked_dependencies` `{ manifest, lockfile, allow }` flags a dep **declared but absent from the
   lockfile** — the offline fingerprint of a **hallucinated / slopsquatted** package, caught with no
   registry call.
+  `dependency_allowlist` `{ manifest, allow }` gates dependency **identity**: a new dep — hallucinated,
+  typosquatted, or just unvetted — blocks until explicitly admitted to `allow`. The residual risk the
+  lockfile check can't see is a **registered** typosquat (it installs and locks cleanly; hallucination
+  held at ~5% across the 2026 frontier cohort, and hallucinated names recur deterministically — free to
+  register). Offline by design: a registry-existence check is the *weak* mitigation, since the attacker
+  can register the name. Admitting a dep grows `allow`, which the meta-ratchet counts as a relaxation —
+  so admission is always on the record.
+- **LLM-rot metrics.** `duplicate_blocks` ratchets **duplicated source lines** (≥`minLines` normalized-line
+  runs occurring more than once, within or across files) — the signature agent failure: regenerate rather
+  than reuse, every copy individually passing the size gates while duplication accumulates (measured at record
+  highs and *still rising* through 2026; workflow-driven, so better models don't fix it). Native and
+  offline — no clone-detector dependency, because "no engine we don't control" is part of the threat
+  model. The **E-tenets** (`library/tenets.json`: empty catch, catch-return-`null`, `except: pass`,
+  Go's discarded `err`) ratchet **error-masking** — the pattern agents produce under "make the tests
+  pass" pressure, flat-to-worsening across model generations. `max_nesting_depth` (above) completes the
+  set. One deliberate absence: an unused-exports/dead-code check — it's the one LLM smell that measurably
+  *improves* with model capability, and a library's exports are its API (entry-point config would carry
+  more false-positive weight than the check earns). Revisit if the trend reverses.
 - **Type integrity** (`ast_grep_tree`, recursive). **`no-new-any`** (`any` type), **`no-non-null-assertion`**
   (the `x!` operator), **`no-ts-ignore`** (`@ts-ignore` / `@ts-nocheck` directives — *not*
   `@ts-expect-error`, which self-removes). The #1 ways AI silences the type system instead of fixing it.
@@ -241,9 +275,11 @@ suppression-aware:
     *meta-ratchet*). The config + baseline may only move **forward** (stricter) vs a git ref. It blocks
     every way an agent can make a violation vanish without fixing the code: a raised `max`, dropped
     rule, downgraded severity, raised baseline, a **removed baseline floor** for a still-active rule,
-    or a **grown exemption list** (adding the hallucinated dep to `allow`, the new dir to `allowed`,
-    the untested module to `exclude`). Because the rule lives in the set it guards, deleting it counts
-    too. In a pre-commit hook, `from: "index"` checks what's actually being **committed** (the staged
+    a **grown exemption list** (adding the hallucinated dep to `allow`, the new dir to `allowed`,
+    the untested module to `exclude`), or **any other edit to a check's fields** — a narrowed
+    `forbid_import` path regex, a shrunk `dirs` scope, an added `on:` filter. For those residual
+    fields no direction can be inferred, so *any* change counts as a relaxation. Because the rule
+    lives in the set it guards, deleting it counts too. In a pre-commit hook, `from: "index"` checks what's actually being **committed** (the staged
     config) — closing the stage-a-relaxation-then-revert-the-working-file trick. A deliberate, reviewed
     loosening goes through `ARCH_ALLOW_RELAX=1` — still printed, never silent. Together with fail-closed
     these stop the gate becoming a no-op either by accident (dead engine) or on purpose (relaxed config).
@@ -303,8 +339,9 @@ Test files are auto-skipped when they use the `.test.`/`.spec.` convention; use 
 
 ## Tests
 
-**`npm test` → 14 self-contained suites**, covering: gate+ratchet+scope, pre-commit hook, AI-loop
-(converge/escalate), debt-trend, the generic God-file/God-function/fan-in checks, the custom
+**`npm test` runs every `test-*.mjs` suite** (41 at the time of writing), covering: gate+ratchet+scope, pre-commit hook, AI-loop
+(converge/escalate), debt-trend, the generic God-file/God-function/fan-in checks, the LLM-rot checks
+(nesting depth, clone ratchet, dependency allowlist, swallowed-error tenets), the custom
 `ast_grep_rule` DSL, `init` scaffolding, real-AST on TypeScript / Go (incl. goroutine-mutation) /
 Python, scope-dirs, and a **dogfood** suite that runs the gate on its own source (the tool has no God
 files/functions/hubs by its own checks).

@@ -28,7 +28,9 @@ const run = (dir, inv) => { const r = spawnSync('node', [GATE, dir, '--invariant
 // A non-engine check (dependency_count) must still run with the engine unavailable — the engine loads
 // lazily, so fail-closed is scoped to checks that actually need it (heuristic/dependency checks are fine).
 {
-  const inv = writeInv([{ id: 'dep-surface', intent: 'x', check: { kind: 'dependency_count' }, mode: 'ratchet', severity: 'block' }]);
+  // max (not baseline-less ratchet): a no-max ratchet without a baseline now fails closed by design
+  // (see test-arch-baseline-failclosed.mjs); this test is about the ENGINE lazy-load, so use max.
+  const inv = writeInv([{ id: 'dep-surface', intent: 'x', check: { kind: 'dependency_count' }, max: 5, severity: 'block' }]);
   const d = tmp('arch-fc-');
   writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'fx', dependencies: { a: '^1' } }));
   const r = run(d, inv);
