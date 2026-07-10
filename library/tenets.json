@@ -175,6 +175,22 @@
       "tune": "maxDepth 4 is a forgiving starter (Sonar's default nesting warning is 3). Set `lang` to your language. Ratchet grandfathers existing deep functions; only NEW ones block. A legitimately-deep cohesive walk (a matrix traversal) is a `// anchor:allow no-deep-nesting: <reason>` on the function line. Pairs with Q1: complexity catches the flat-but-branchy function, depth catches the redistributed one — run both."
     },
     {
+      "tenet": "C1 — Clone ratchet (regenerate-rather-than-reuse can't accumulate)",
+      "status": "ready",
+      "id": "no-duplicate-blocks",
+      "intent": "Duplicated source lines must not grow. Models regenerate rather than reuse, so near-identical logic accumulates across sessions while every individual copy passes the length and complexity gates — the rot mode duplication measurements show at record highs and still rising, driven by stateless-session workflow (NOT fixed by better models). Counts source lines inside any >=minLines run of normalized lines occurring more than once, within or across files.",
+      "check": {
+        "kind": "duplicate_blocks",
+        "minLines": 5
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "deterministic normalized-line window hashing over the source tree — whitespace-blind Type-1 clones, offline, no model, no new deps (AST-token Type-2 normalization is future work)"
+      ],
+      "tune": "minLines 5 matches the common clone-detector default; raise it if boilerplate-heavy code false-aligns. `exclude` (regex on the path) drops fixtures/vendored/generated-by-design code. Ratchet: today's duplication is grandfathered; NEW duplication blocks — the fix is extract-and-reuse, or a deliberate re-baseline on the record. This is also the metric the debt-trend report (`arch trend`) most benefits from tracking."
+    },
+    {
       "tenet": "S1 — Bounded dependency surface (supply chain doesn't grow for free)",
       "status": "ready",
       "id": "dependency-surface",

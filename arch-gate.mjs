@@ -21,7 +21,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, disallowedDependencyCount, missingPathCount } from './metrics.mjs';
+import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, disallowedDependencyCount, duplicateBlockLineCount, missingPathCount } from './metrics.mjs';
 import { secretScanCount } from './secret-scan.mjs';
 import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount, deepFunctionCount } from './ast-engine.mjs';
 import { configRelaxationCount } from './meta-ratchet.mjs';
@@ -125,6 +125,7 @@ function scopeOutOfBoundsCount(src, check, dir) {
 export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'module_fanin') return moduleFaninCount(dir, inv.check.maxFanin);
   if (inv.check.kind === 'oversized_files') return oversizedFilesCount(dir, inv.check.maxLines);
+  if (inv.check.kind === 'duplicate_blocks') return duplicateBlockLineCount(dir, inv.check);
   if (inv.check.kind === 'forbid_path') return forbidPathRefCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'time_bomb_tests') return timeBombTestCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'require_tests') return untestedModuleCount(dir, inv.check, inv.id);

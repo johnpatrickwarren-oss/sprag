@@ -410,3 +410,54 @@ export function disallowedDependencyCount(dir, check) {
   }
   return n;
 }
+
+// ── duplicate_blocks: the clone ratchet (C1) ─────────────────────────────────────
+// Regenerate-rather-than-reuse is the signature LLM failure: near-identical logic accumulates while
+// every individual copy passes the length/complexity gates (GitClear 2026: duplicated blocks +81%
+// 2023→2026, refactoring −70% — workflow-driven, so it does NOT improve with model generation).
+// Metric: source LINES covered by any >=minLines window of normalized lines that occurs more than
+// once in the tree (within or across files). Whitespace-normalized exact clones (Type-1) — what the
+// copy/paste measurements measure; AST-token (Type-2) normalization is future work. Deterministic,
+// offline, no deps. Like other metric ratchets, "suppression" = deliberate re-baseline; `exclude`
+// (regex on the path) drops fixtures/vendored code. check: { minLines?: 5, dirs?: ['.'], exclude? }.
+const COMMENT_ONLY = /^(\/\/|\/\*|\*\/|\*|#|--)/;
+function normalizedLines(p) {
+  const keep = [];
+  readFileSync(p, 'utf8').split('\n').forEach((raw, i) => {
+    const t = raw.trim().replace(/\s+/g, ' ');
+    if (t && !COMMENT_ONLY.test(t)) keep.push({ norm: t, line: i });
+  });
+  return keep;
+}
+export function duplicateBlockLineCount(dir, check) {
+  if (!dir || !existsSync(dir)) return 0;
+  const minLines = check.minLines ?? 5;
+  const excludeRe = check.exclude ? new RegExp(check.exclude) : null;
+  const roots = (check.dirs || ['.']).map((d) => join(dir, d)).filter((p) => existsSync(p));
+  const tracked = gitTrackedSet(dir);
+  const files = []; // { keep: [{norm, line}], dup: Set<line> }
+  const walk = (d) => {
+    for (const name of readdirSync(d)) {
+      if (isSkippedDir(name)) continue;
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) { walk(p); continue; }
+      if (!SRC_EXTS.some((e) => name.endsWith(e)) || isGeneratedFile(p)) continue;
+      if (tracked && !tracked.has(pathResolve(p))) continue;
+      if (excludeRe && excludeRe.test(p)) continue;
+      files.push({ keep: normalizedLines(p), dup: new Set() });
+    }
+  };
+  for (const r of roots) walk(r);
+  const mark = (f, s) => { for (let j = 0; j < minLines; j++) f.dup.add(f.keep[s + j].line); };
+  const seen = new Map(); // window text -> [file, start] (first sighting), or null once marked
+  for (const f of files) {
+    for (let s = 0; s + minLines <= f.keep.length; s++) {
+      const key = f.keep.slice(s, s + minLines).map((k) => k.norm).join('\n');
+      const prev = seen.get(key);
+      if (prev === undefined) { seen.set(key, [f, s]); continue; }
+      if (prev !== null) { mark(prev[0], prev[1]); seen.set(key, null); } // 2nd sighting: mark the 1st too
+      mark(f, s);
+    }
+  }
+  return files.reduce((n, f) => n + f.dup.size, 0);
+}

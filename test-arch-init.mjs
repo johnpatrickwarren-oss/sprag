@@ -17,6 +17,7 @@ const chk = spawnSync('node', [ARCH, 'check', join(d, 'src'), '--invariants', jo
 expect('arch check passes the scaffolded project', chk.status === 0 && /PASS/.test(chk.stdout), `exit ${chk.status}: ${chk.stdout}`);
 const scaffolded = JSON.parse(readFileSync(join(d, 'src', 'arch-invariants.json'), 'utf8')).map((i) => i.id);
 expect('init scaffolds no-deep-nesting', scaffolded.includes('no-deep-nesting'), scaffolded.join(','));
+expect('init scaffolds no-duplicate-blocks', scaffolded.includes('no-duplicate-blocks'), scaffolded.join(','));
 // options BEFORE the dir: `init --lang ts <dir>` must not take the flag VALUE (`ts`) as the dir
 const d2 = mkdtempSync(join(tmpdir(), 'arch-init2-')); mkdirSync(join(d2, 'src'));
 writeFileSync(join(d2, 'src', 'a.ts'), 'export class M { a = 0; }\nexport const f = () => 1;\n');
