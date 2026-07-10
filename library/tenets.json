@@ -261,6 +261,74 @@
       "tune": "Ratchet so existing directives are grandfathered, new ones block. Migrate a real exception to `@ts-expect-error` (self-removing) or suppress with `// anchor:allow no-ts-ignore: <reason>`."
     },
     {
+      "tenet": "E1 — No empty catch (don't swallow errors)",
+      "status": "ready",
+      "id": "no-empty-catch",
+      "intent": "An empty catch block makes a failure signal vanish — the #1 error-masking pattern agents produce under 'make the tests pass' pressure (GitClear 2026: error-masking constructs +47% since 2023). Ratchet toward zero: existing ones are grandfathered, NEW ones block.",
+      "lang": "ts",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "catch_clause", "not": { "has": { "kind": "statement_block", "has": { "nthChild": 1 } } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (TypeScript/JS): catch_clause whose statement_block has no named child — deterministic, no model"
+      ],
+      "tune": "A deliberate no-op catch (a poll loop, a best-effort cleanup) is a `// anchor:allow no-empty-catch: <reason>` on the catch line — visible, not silent. A catch containing only a comment is NOT flagged (the comment is a named child); that's the acceptable escape for self-documenting no-ops."
+    },
+    {
+      "tenet": "E2 — No catch-and-return-null (don't convert failure to absence)",
+      "status": "ready",
+      "id": "no-catch-return-null",
+      "intent": "catch { return null } converts a failure into a plausible-looking absence the caller can't distinguish from 'not found' — the bug surfaces far from its cause. Agents reach for it because it makes the red test green. Ratchet NEW instances to zero.",
+      "lang": "ts",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "catch_clause", "has": { "stopBy": "end", "kind": "return_statement", "has": { "any": [ { "kind": "null" }, { "kind": "undefined" } ] } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (TypeScript/JS): catch_clause containing a return of null/undefined — deterministic, no model"
+      ],
+      "tune": "Where null-on-failure IS the contract (a lookup API), suppress with `// anchor:allow no-catch-return-null: <reason>` on the catch line, or narrow the tenet's `dirs` scope. The rule flags any return-null inside a catch, including after logging — logging then returning null still hides the failure from the CALLER."
+    },
+    {
+      "tenet": "E3 — No except-pass (Python's swallowed error)",
+      "status": "ready",
+      "id": "no-except-pass",
+      "intent": "`except: pass` is Python's empty catch — the failure signal is consumed and nothing happens. Same agent pressure, same rot. Ratchet NEW instances to zero.",
+      "lang": "py",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "kind": "block", "inside": { "kind": "except_clause" }, "has": { "kind": "pass_statement" }, "not": { "has": { "nthChild": 2 } } }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (Python): an except_clause body whose only statement is pass — deterministic, no model"
+      ],
+      "tune": "A deliberate best-effort suppression is `# anchor:allow no-except-pass: <reason>` on the block's first line. Prefer `contextlib.suppress(SpecificError)` for intentional cases — it names what's being swallowed."
+    },
+    {
+      "tenet": "E4 — No swallowed err (Go's discarded error)",
+      "status": "ready",
+      "id": "no-swallowed-err",
+      "intent": "Go has no catch; its swallow patterns are the empty `if err != nil {}` block and the `_ = err` discard. Both make an error path a no-op while looking like handling. Ratchet NEW instances to zero.",
+      "lang": "go",
+      "check": {
+        "kind": "ast_grep_tree",
+        "rule": { "any": [ { "pattern": "if err != nil {}" }, { "pattern": "_ = err" } ] }
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engines": [
+        "ast-grep (Go): empty err-check block or discarded err — deterministic, no model"
+      ],
+      "tune": "A deliberate discard (an io.Closer in a defer) is `// anchor:allow no-swallowed-err: <reason>` on the line. errcheck/golangci-lint cover the broader unchecked-error class; this tenet is the zero-config gate-shaped subset."
+    },
+    {
       "tenet": "SEC1 — No committed secrets (credentials never enter the tree)",
       "status": "ready",
       "id": "no-committed-secrets",
