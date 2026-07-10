@@ -157,6 +157,24 @@
       "tune": "Set `maxComplexity` to your ceiling (10 = McCabe/NIST; 12–15 is a forgiving starter). Ratchet so existing complex functions are grandfathered and only NEW over-complex ones block. A legitimately-branchy-but-cohesive function (a flat dispatch, a parser) is a deliberate `// anchor:allow no-complex-functions: <reason>` — visible, not silent. The number is a convention; the ratchet + suppression are what make it fair. Pairs with / replaces a `max_function_lines` rule."
     },
     {
+      "tenet": "Q2 — Bounded nesting depth (the axis complexity is blind to)",
+      "status": "ready",
+      "id": "no-deep-nesting",
+      "intent": "No function nested deeper than maxDepth control-structure levels. max_complexity counts decision points FLAT — a 15-case switch scores like five nested conditionals — and decomposing by complexity tends to REDISTRIBUTE branches into depth. Depth is what tracks reading effort (SonarQube cognitive complexity's signature weighting), and model evals show it RISES with model capability, so this gate matters more with each generation. Chained decisions (else-if / elif) count as ONE level.",
+      "lang": "ts",
+      "check": {
+        "kind": "max_nesting_depth",
+        "maxDepth": 4
+      },
+      "mode": "ratchet",
+      "severity": "block",
+      "engine": "ast-grep",
+      "engines": [
+        "ast-grep (Go / TypeScript / JS / Python): per-function max nesting of control structures, same parse as the god-function check — deterministic, no model"
+      ],
+      "tune": "maxDepth 4 is a forgiving starter (Sonar's default nesting warning is 3). Set `lang` to your language. Ratchet grandfathers existing deep functions; only NEW ones block. A legitimately-deep cohesive walk (a matrix traversal) is a `// anchor:allow no-deep-nesting: <reason>` on the function line. Pairs with Q1: complexity catches the flat-but-branchy function, depth catches the redistributed one — run both."
+    },
+    {
       "tenet": "S1 — Bounded dependency surface (supply chain doesn't grow for free)",
       "status": "ready",
       "id": "dependency-surface",

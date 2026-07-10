@@ -23,7 +23,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, missingPathCount } from './metrics.mjs';
 import { secretScanCount } from './secret-scan.mjs';
-import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount } from './ast-engine.mjs';
+import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount, deepFunctionCount } from './ast-engine.mjs';
 import { configRelaxationCount } from './meta-ratchet.mjs';
 import { goldenMismatchCount } from './golden.mjs';
 
@@ -143,6 +143,9 @@ export function metricValue(inv, src, dir) {
   }
   if (inv.check.kind === 'max_complexity' && dir && existsSync(dir)) {
     return complexFunctionCount(dir, inv.check.maxComplexity ?? 10, inv.lang || 'ts', inv.id);
+  }
+  if (inv.check.kind === 'max_nesting_depth' && dir && existsSync(dir)) {
+    return deepFunctionCount(dir, inv.check.maxDepth ?? 4, inv.lang || 'ts', inv.id);
   }
   // ast_grep_tree: an author rule matched recursively across the whole tree (vs ast_grep_rule, which
   // only sees the concatenated top-level dir) — powers the type-strictness tenets on a nested src/.
