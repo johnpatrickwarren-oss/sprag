@@ -171,10 +171,10 @@ Checks are computed by a per-invariant **engine** (`engine` + `lang` fields):
 - **`heuristic`** (default) — lightweight text/brace parsing of Go-flavored source, no deps (fallback).
 
 Built-in check kinds: `struct_field_count`, `switch_case_count`, `magic_index_count`, `forbid_pattern`,
-`oversized_files`, `max_function_lines`, `max_complexity`, `module_fanin`, `scope_diff`, `forbid_path`,
-`time_bomb_tests`, `require_tests`, `require_paths`, `test_signal`, `golden_outputs`,
-`dependency_count`, `unlocked_dependencies`, `secret_scan`,
-`config_relaxations` (see *Beyond structure* below). For anything bespoke, **`ast_grep_rule`** takes a raw
+`oversized_files`, `max_function_lines`, `max_complexity`, `max_nesting_depth`, `duplicate_blocks`,
+`module_fanin`, `scope_diff`, `forbid_path`, `time_bomb_tests`, `require_tests`, `require_paths`,
+`test_signal`, `golden_outputs`, `dependency_count`, `unlocked_dependencies`, `dependency_allowlist`,
+`secret_scan`, `config_relaxations` (see *Beyond structure* below). For anything bespoke, **`ast_grep_rule`** takes a raw
 ast-grep rule object (matched on the top-level dir) and **`ast_grep_tree`** matches the same rule
 **recursively, per file, over the whole tree** — so a project can encode its *own* architectural rules in
 JSON, on a nested `src/`, with no code changes.
@@ -198,6 +198,13 @@ hard to follow and test; >~10 is the McCabe/NIST anchor), not merely long ones. 
 cost as `max_function_lines`.
 
 **Recommended pairing (what `arch init` scaffolds): `max_complexity` is the PRIMARY function gate (~12), `max_function_lines` is a coarse BACKSTOP set high (~150).** They are different axes and neither subsumes the other: a *short, branchy* function (a 40-line, complexity-46 classifier) is invisible to any length rule, while a *long, flat* function (a 200-line data table or sequential builder with few branches) is invisible to complexity. Run both, but set the length bound high so it only catches genuinely-huge-but-flat functions and doesn't fight the complexity gate by flagging clean ~100-line functions. (Length alone is a trap: decomposing by length crushes the worst-complexity tail but tends to *redistribute* branches into more moderate functions rather than remove them — complexity is what actually tracks test/maintenance cost.)
+
+**`max_nesting_depth` is the third axis** (what `arch init` also scaffolds, default 4): complexity counts
+branches *flat* — a 15-case switch scores like five nested conditionals — and decomposing by complexity
+tends to redistribute branches into *depth*. Depth is the axis model evals show **rising with model
+capability** (stronger models write more cognitively complex code), so this gate matters more with each
+generation, not less. Chained decisions (`else if` / `elif`) count as one level, mirroring cognitive-complexity
+semantics, so a flat dispatch chain doesn't false-flag.
 
 What keeps *any* threshold from being tyrannical is the design, not the number:
 **you** author the limit for your codebase, the **ratchet** enforces "never worse" rather than a magic absolute,
@@ -235,6 +242,24 @@ suppression-aware:
   `unlocked_dependencies` `{ manifest, lockfile, allow }` flags a dep **declared but absent from the
   lockfile** — the offline fingerprint of a **hallucinated / slopsquatted** package, caught with no
   registry call.
+  `dependency_allowlist` `{ manifest, allow }` gates dependency **identity**: a new dep — hallucinated,
+  typosquatted, or just unvetted — blocks until explicitly admitted to `allow`. The residual risk the
+  lockfile check can't see is a **registered** typosquat (it installs and locks cleanly; hallucination
+  held at ~5% across the 2026 frontier cohort, and hallucinated names recur deterministically — free to
+  register). Offline by design: a registry-existence check is the *weak* mitigation, since the attacker
+  can register the name. Admitting a dep grows `allow`, which the meta-ratchet counts as a relaxation —
+  so admission is always on the record.
+- **LLM-rot metrics.** `duplicate_blocks` ratchets **duplicated source lines** (≥`minLines` normalized-line
+  runs occurring more than once, within or across files) — the signature agent failure: regenerate rather
+  than reuse, every copy individually passing the size gates while duplication accumulates (measured at record
+  highs and *still rising* through 2026; workflow-driven, so better models don't fix it). Native and
+  offline — no clone-detector dependency, because "no engine we don't control" is part of the threat
+  model. The **E-tenets** (`library/tenets.json`: empty catch, catch-return-`null`, `except: pass`,
+  Go's discarded `err`) ratchet **error-masking** — the pattern agents produce under "make the tests
+  pass" pressure, flat-to-worsening across model generations. `max_nesting_depth` (above) completes the
+  set. One deliberate absence: an unused-exports/dead-code check — it's the one LLM smell that measurably
+  *improves* with model capability, and a library's exports are its API (entry-point config would carry
+  more false-positive weight than the check earns). Revisit if the trend reverses.
 - **Type integrity** (`ast_grep_tree`, recursive). **`no-new-any`** (`any` type), **`no-non-null-assertion`**
   (the `x!` operator), **`no-ts-ignore`** (`@ts-ignore` / `@ts-nocheck` directives — *not*
   `@ts-expect-error`, which self-removes). The #1 ways AI silences the type system instead of fixing it.

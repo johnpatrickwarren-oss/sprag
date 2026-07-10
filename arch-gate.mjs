@@ -21,9 +21,9 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, missingPathCount } from './metrics.mjs';
+import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, disallowedDependencyCount, duplicateBlockLineCount, missingPathCount } from './metrics.mjs';
 import { secretScanCount } from './secret-scan.mjs';
-import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount } from './ast-engine.mjs';
+import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount, deepFunctionCount } from './ast-engine.mjs';
 import { configRelaxationCount } from './meta-ratchet.mjs';
 import { goldenMismatchCount } from './golden.mjs';
 
@@ -125,6 +125,7 @@ function scopeOutOfBoundsCount(src, check, dir) {
 export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'module_fanin') return moduleFaninCount(dir, inv.check.maxFanin);
   if (inv.check.kind === 'oversized_files') return oversizedFilesCount(dir, inv.check.maxLines);
+  if (inv.check.kind === 'duplicate_blocks') return duplicateBlockLineCount(dir, inv.check);
   if (inv.check.kind === 'forbid_path') return forbidPathRefCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'time_bomb_tests') return timeBombTestCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'require_tests') return untestedModuleCount(dir, inv.check, inv.id);
@@ -132,6 +133,7 @@ export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'require_paths') return missingPathCount(dir, inv.check);
   if (inv.check.kind === 'dependency_count') return dependencyCount(dir, inv.check);
   if (inv.check.kind === 'unlocked_dependencies') return unlockedDependencyCount(dir, inv.check);
+  if (inv.check.kind === 'dependency_allowlist') return disallowedDependencyCount(dir, inv.check);
   if (inv.check.kind === 'config_relaxations') return configRelaxationCount(dir, inv.check);
   if (inv.check.kind === 'secret_scan') return secretScanCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'golden_outputs') return goldenMismatchCount(dir, inv.check);
@@ -143,6 +145,9 @@ export function metricValue(inv, src, dir) {
   }
   if (inv.check.kind === 'max_complexity' && dir && existsSync(dir)) {
     return complexFunctionCount(dir, inv.check.maxComplexity ?? 10, inv.lang || 'ts', inv.id);
+  }
+  if (inv.check.kind === 'max_nesting_depth' && dir && existsSync(dir)) {
+    return deepFunctionCount(dir, inv.check.maxDepth ?? 4, inv.lang || 'ts', inv.id);
   }
   // ast_grep_tree: an author rule matched recursively across the whole tree (vs ast_grep_rule, which
   // only sees the concatenated top-level dir) — powers the type-strictness tenets on a nested src/.

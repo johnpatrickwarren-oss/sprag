@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, writeFileSync, readFileSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { declaredDeps } from './metrics.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const run = (cmd, args) => process.exit(spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1);
@@ -46,7 +47,9 @@ export function init(argv) {
   const astLangs = { ts: 'ts', js: 'js', go: 'go', py: 'py', python: 'py' };
   const invs = [
     { id: 'no-god-files', intent: 'No source file over 800 lines (God file) — split it.', check: { kind: 'oversized_files', maxLines: 800 }, mode: 'ratchet', severity: 'block' },
+    { id: 'no-duplicate-blocks', intent: 'Duplicated blocks must not grow (clone ratchet): models regenerate rather than reuse, and every copy individually passes the size gates. New duplication blocks; the fix is extract-and-reuse.', check: { kind: 'duplicate_blocks', minLines: 5 }, mode: 'ratchet', severity: 'block' },
     { id: 'no-complex-functions', intent: 'PRIMARY function-health gate: no function with cyclomatic complexity over 12 (1 + decision points + &&/||) — the less-arbitrary signal than length, flagging BRANCHY hard-to-test functions, not merely long ones (McCabe/NIST anchor ~10; 12 is a forgiving starter). Pairs with the no-god-functions length backstop below for the long-but-flat case.', check: { kind: 'max_complexity', maxComplexity: 12 }, mode: 'ratchet', severity: 'block', lang: astLangs[lang] || 'ts', engine: 'ast-grep' },
+    { id: 'no-deep-nesting', intent: 'DEPTH gate pairing the complexity gate: no function nested deeper than 4 control-structure levels (else-if chains count as one). Complexity counts branches flat; decomposing by complexity redistributes branches into depth — this catches that.', check: { kind: 'max_nesting_depth', maxDepth: 4 }, mode: 'ratchet', severity: 'block', lang: astLangs[lang] || 'ts', engine: 'ast-grep' },
     { id: 'no-god-functions', intent: 'Coarse BACKSTOP: no function over 150 lines. Complexity (above) is the primary gate; this only catches the huge-but-flat functions complexity misses — giant data tables, long sequential builders/pipelines with few branches. Set high on purpose so it does not fight the complexity gate by flagging clean ~100-line functions.', check: { kind: 'max_function_lines', maxLines: 150 }, mode: 'ratchet', severity: 'block', lang: astLangs[lang] || 'ts', engine: 'ast-grep' },
   ];
   // module_fanin is JS/TS-relative-import based — meaningless (always 0) for Go and Python.
@@ -54,6 +57,12 @@ export function init(argv) {
   // TDD shadow + no-rotting-tests (ratchet: grandfather today's untested/legacy, block new).
   invs.push({ id: 'require-tests', intent: 'Every source module ships with a test (the durable half of TDD). Ratchet grandfathers existing untested files; blocks NEW ones.', check: { kind: 'require_tests', dirs: ['.'] }, mode: 'ratchet', severity: 'block' });
   invs.push({ id: 'no-time-bomb-tests', intent: 'No test pinned to a frozen git ref/SHA — round-scoped checks belong in a gate, not the permanent suite.', check: { kind: 'time_bomb_tests', dirs: ['.'] }, max: 0, mode: 'ratchet', severity: 'block' });
+  // Dependency identity: seed the allowlist from the CURRENT manifest (ratchet-from-where-you-are);
+  // admitting a future dep = growing `allow`, which the meta-ratchet makes an on-the-record act.
+  if (existsSync(join(dir, 'package.json'))) {
+    const allow = [...declaredDeps(join(dir, 'package.json'), ['dependencies', 'devDependencies', 'optionalDependencies'])].sort();
+    invs.push({ id: 'dependency-allowlist', intent: 'Every dependency is explicitly admitted: a new package (hallucinated, typosquatted, or just unvetted) blocks until added to `allow` — an on-the-record admission, not a silent install.', check: { kind: 'dependency_allowlist', manifest: 'package.json', allow }, max: 0, severity: 'block' });
+  }
   writeFileSync(out, JSON.stringify(invs, null, 2) + '\n');
   console.log(`wrote ${out}  (lang=${lang}, ${invs.length} invariants — tune them, or add tenets from library/tenets.json)`);
   // Drop a short "working with the gate" note next to it (gate USAGE; the behavioral half lives in Anchor).

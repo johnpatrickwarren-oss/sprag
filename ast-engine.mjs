@@ -228,3 +228,56 @@ export function complexFunctionCount(dir, maxComplexity, lang, invId) {
   });
   return over;
 }
+
+// Nesting-structure node kinds per language — the DEPTH axis (max_nesting_depth). NOT the same set
+// as DECISION_KINDS: short-circuit booleans don't nest, and a chained decision (TS/JS `else if`,
+// Go `else if`, Python `elif`) stays at ONE level, mirroring SonarQube cognitive complexity's
+// treatment. max_complexity counts branches FLAT (a 15-case switch ≈ five nested ifs); this check
+// catches the redistribution pattern complexity misses — and decomposing by complexity tends to
+// redistribute branches INTO depth, so the two gates pair.
+const NESTING_KINDS = {
+  go: ['if_statement', 'for_statement', 'expression_switch_statement', 'type_switch_statement', 'select_statement'],
+  python: ['if_statement', 'for_statement', 'while_statement', 'try_statement', 'with_statement', 'match_statement'],
+  py: ['if_statement', 'for_statement', 'while_statement', 'try_statement', 'with_statement', 'match_statement'],
+  ts: ['if_statement', 'for_statement', 'for_in_statement', 'while_statement', 'do_statement', 'switch_statement', 'try_statement'],
+};
+NESTING_KINDS.js = NESTING_KINDS.ts;
+
+// Max control-structure nesting depth within `fn`. An if_statement hanging off an else (TS/JS: child
+// of else_clause; Go: the parent if_statement's alternative) is a CHAIN, not deeper nesting. Python
+// elif is its own kind (elif_clause, not listed) so it needs no special case. Conservative like
+// complexFunctionCount: depth inside nested closures counts toward the enclosing function.
+function fnNestingDepth(fn, nestKinds) {
+  let maxd = 0;
+  const walk = (node, depth) => {
+    for (const ch of node.children()) {
+      let d = depth;
+      if (nestKinds.has(ch.kind()) && !(ch.kind() === 'if_statement' && (node.kind() === 'else_clause' || node.kind() === 'if_statement'))) d = depth + 1;
+      if (d > maxd) maxd = d;
+      walk(ch, d);
+    }
+  };
+  walk(fn, 0);
+  return maxd;
+}
+
+// max_nesting_depth: count functions nested deeper than maxDepth. Same parse as the god-function and
+// complexity walkers — deterministic, zero model cost. Suppression-aware (function line or line above).
+export function deepFunctionCount(dir, maxDepth, lang, invId) {
+  const fnKinds = FN_KINDS[lang] || FN_KINDS.ts;
+  const nestKinds = new Set(NESTING_KINDS[lang] || NESTING_KINDS.ts);
+  const supRe = invId && new RegExp(`anchor:allow\\s+${invId}\\b`);
+  let over = 0;
+  walkParsed(dir, lang, (root, src) => {
+    const lines = src.split('\n');
+    for (const fk of fnKinds) {
+      for (const fn of root.findAll({ rule: { kind: fk } })) {
+        if (fnNestingDepth(fn, nestKinds) <= maxDepth) continue;
+        const sl = fn.range().start.line;
+        if (supRe && (supRe.test(lines[sl] || '') || supRe.test(lines[sl - 1] || ''))) continue;
+        over++;
+      }
+    }
+  });
+  return over;
+}

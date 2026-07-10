@@ -24,6 +24,24 @@
     "max": 0, "severity": "block"
   },
   {
+    "id": "dependency-allowlist",
+    "intent": "Every dependency is explicitly admitted (S3); a new package blocks until added here — which the meta-ratchet makes an on-the-record act.",
+    "check": { "kind": "dependency_allowlist", "manifest": "package.json", "allow": ["@ast-grep/lang-go", "@ast-grep/lang-python", "@ast-grep/napi"] },
+    "max": 0, "severity": "block"
+  },
+  {
+    "id": "no-deep-nesting",
+    "intent": "No function nested deeper than 4 control-structure levels (Q2) — depth is where redistribution hides.",
+    "check": { "kind": "max_nesting_depth", "maxDepth": 4 },
+    "mode": "ratchet", "severity": "block", "lang": "js", "engine": "ast-grep"
+  },
+  {
+    "id": "no-duplicate-blocks",
+    "intent": "Duplicated lines must not grow (C1) — regenerate-rather-than-reuse is blocked at the tree level. Fixture corpora excluded: deliberately-rotted sample code is test INPUT, not authored source.",
+    "check": { "kind": "duplicate_blocks", "minLines": 5, "exclude": "(^|/)(corpus|sample|sample-ts|sample-go-ast)(/|$)" },
+    "mode": "ratchet", "severity": "block"
+  },
+  {
     "id": "no-committed-secrets",
     "intent": "No credential inlined into source (SEC1).",
     "check": { "kind": "secret_scan", "dirs": ["."] },
