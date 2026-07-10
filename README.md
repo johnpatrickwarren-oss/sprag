@@ -339,8 +339,9 @@ Test files are auto-skipped when they use the `.test.`/`.spec.` convention; use 
 
 ## Tests
 
-**`npm test` runs every `test-*.mjs` suite** (37 at the time of writing), covering: gate+ratchet+scope, pre-commit hook, AI-loop
-(converge/escalate), debt-trend, the generic God-file/God-function/fan-in checks, the custom
+**`npm test` runs every `test-*.mjs` suite** (41 at the time of writing), covering: gate+ratchet+scope, pre-commit hook, AI-loop
+(converge/escalate), debt-trend, the generic God-file/God-function/fan-in checks, the LLM-rot checks
+(nesting depth, clone ratchet, dependency allowlist, swallowed-error tenets), the custom
 `ast_grep_rule` DSL, `init` scaffolding, real-AST on TypeScript / Go (incl. goroutine-mutation) /
 Python, scope-dirs, and a **dogfood** suite that runs the gate on its own source (the tool has no God
 files/functions/hubs by its own checks).
