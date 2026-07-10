@@ -26,9 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install -g npm@12   # PINNED: trusted publishing needs npm >= 11.5.1, and npm@latest drifts
-                                     # (npm 12 dropped node 20 and broke this job — a floating `latest` in a
-                                     # publish path is the same rot this tool exists to block)
+      # No `npm install -g npm@…` here, deliberately. Node 24 bundles npm ≥ 11.16, well past the
+      # ≥ 11.5.1 trusted-publishing floor. Overwriting npm with itself broke twice: `npm@latest`
+      # drifted to 12.x (requires node ≥ 22 — EBADENGINE on node 20), and a pinned `npm@12`
+      # self-overwrite left npm missing its internal 'sigstore' module at publish time. The
+      # bundled npm is the deterministic choice.
       - run: npm ci
       - run: npm test          # don't ship a broken gate
       - name: Publish if the version is new
