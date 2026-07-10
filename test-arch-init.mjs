@@ -23,5 +23,14 @@ writeFileSync(join(d2, 'src', 'a.ts'), 'export class M { a = 0; }\nexport const 
 const init2 = spawnSync('node', [ARCH, 'init', '--lang', 'ts', join(d2, 'src')], { encoding: 'utf8' });
 expect('arch init with options before <dir> exits 0', init2.status === 0, init2.stdout + init2.stderr);
 expect('option-first init wrote invariants in the right dir', existsSync(join(d2, 'src', 'arch-invariants.json')), 'no invariants file');
+// a dir WITH a package.json gets a seeded dependency-allowlist invariant.
+const d3 = mkdtempSync(join(tmpdir(), 'arch-init3-')); mkdirSync(join(d3, 'src'));
+writeFileSync(join(d3, 'src', 'a.ts'), 'export const f = () => 1;\n');
+writeFileSync(join(d3, 'src', 'package.json'), JSON.stringify({ name: 'x', version: '0.0.0', dependencies: { 'left-pad': '^1.0.0' } }));
+const init3 = spawnSync('node', [ARCH, 'init', join(d3, 'src'), '--lang', 'ts'], { encoding: 'utf8' });
+expect('init with package.json exits 0', init3.status === 0, init3.stdout + init3.stderr);
+const inv3 = JSON.parse(readFileSync(join(d3, 'src', 'arch-invariants.json'), 'utf8'));
+const al = inv3.find((i) => i.id === 'dependency-allowlist');
+expect('init seeds dependency-allowlist from the manifest', !!al && al.check.allow.includes('left-pad'), JSON.stringify(al));
 console.log(failed === 0 ? '\nPASS: arch init scaffolds invariants + baseline; check passes ✅' : `\nFAIL: ${failed}`);
 process.exit(failed ? 1 : 0);

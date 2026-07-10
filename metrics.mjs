@@ -308,7 +308,7 @@ function readJSON(p) { try { return JSON.parse(readFileSync(p, 'utf8')); } catch
 
 // Declared dependency NAMES of a manifest (npm package.json / Go go.mod / pip requirements.txt).
 // `groups` only applies to package.json; go.mod & requirements.txt have no group concept.
-function declaredDeps(manifestPath, groups) {
+export function declaredDeps(manifestPath, groups) {
   const base = manifestPath.replace(/^.*\//, '');
   const names = new Set();
   if (base === 'package.json') {
@@ -387,6 +387,26 @@ export function unlockedDependencyCount(dir, check) {
   let n = 0;
   for (const name of declaredDeps(manifest, check.include || ['dependencies', 'devDependencies', 'optionalDependencies'])) {
     if (!locked.has(name) && !allow.has(name)) n++;
+  }
+  return n;
+}
+
+// dependency_allowlist (dependency IDENTITY, S3): declared deps NOT in the human-authored `allow`
+// list. dependency_count gates surface SIZE (misses a same-count swap); unlocked_dependencies gates
+// lockfile RESOLUTION (misses a REGISTERED typosquat, which installs and locks cleanly). This gates
+// identity: a new dep is blocked until explicitly admitted — and because `allow` is a meta-ratchet
+// EXEMPTION_KEY, admission is itself an on-the-record relaxation (ARCH_ALLOW_RELAX=1), never silent.
+// Deterministic + offline (no registry call — existence checks are the WEAK mitigation: an attacker
+// can register the hallucinated name). Use `max: 0`. check:
+// { manifest?: 'package.json', include?: [...groups], allow: [names] }.
+export function disallowedDependencyCount(dir, check) {
+  if (!dir) return 0;
+  const manifest = join(dir, check.manifest || 'package.json');
+  if (!existsSync(manifest)) return 0; // inert until a manifest exists (like unlocked_dependencies)
+  const allow = new Set(check.allow || []);
+  let n = 0;
+  for (const name of declaredDeps(manifest, check.include || ['dependencies', 'devDependencies', 'optionalDependencies'])) {
+    if (!allow.has(name)) n++;
   }
   return n;
 }

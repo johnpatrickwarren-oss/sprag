@@ -209,6 +209,23 @@
       "tune": "Use an absolute `max: 0` (not a ratchet — you never want even one phantom dep). peerDependencies are excluded by default (the consumer resolves them). A deliberately-unlocked dep (a `file:`/`workspace:`/`link:` local package) goes in `allow: [\"name\"]` — visible in the invariants file, not silent. npm only for now; go.sum / pnpm / yarn lockfiles are a follow-up."
     },
     {
+      "tenet": "S3 — Dependency allowlist (identity, not just count and pinning)",
+      "status": "ready",
+      "id": "dependency-allowlist",
+      "intent": "Every declared dependency must be explicitly admitted to a human-authored allowlist. S1 gates surface SIZE (misses a same-count swap); S2 gates lockfile RESOLUTION (misses a REGISTERED typosquat — it installs and locks cleanly, and agentic install loops only catch names that DON'T exist). Package hallucination held at 4.6–6.1% across the 2026 frontier cohort, and registered squats are the residual attack: this closes it offline, with no registry call (existence checks are the weak mitigation — an attacker can register the hallucinated name). Admitting a new dep grows `allow`, which the meta-ratchet counts as a relaxation — so every admission is deliberate and on the record.",
+      "check": {
+        "kind": "dependency_allowlist",
+        "manifest": "package.json",
+        "allow": []
+      },
+      "max": 0,
+      "severity": "block",
+      "engines": [
+        "deterministic manifest parse (npm package.json; Go go.mod; pip requirements.txt) vs the authored allow list — offline, no model, no registry"
+      ],
+      "tune": "Seed `allow` with your current declared deps (`arch init` does this when a package.json is present). Default `include` covers dependencies + devDependencies + optionalDependencies — identity matters everywhere an agent can install to. Use `max: 0`. To admit a new dep: add it to `allow` and run the gate once with ARCH_ALLOW_RELAX=1 (the meta-ratchet prints the admission — visible, never silent). Pair with S1 (size) and S2 (resolution); the three are different axes."
+    },
+    {
       "tenet": "M1 — Meta-ratchet: the gate guards itself (no silent relaxation)",
       "status": "ready",
       "id": "no-config-relaxation",

@@ -21,7 +21,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, missingPathCount } from './metrics.mjs';
+import { isSkippedDir, oversizedFilesCount, moduleFaninCount, forbidPathRefCount, timeBombTestCount, untestedModuleCount, testSignalCount, dependencyCount, unlockedDependencyCount, disallowedDependencyCount, missingPathCount } from './metrics.mjs';
 import { secretScanCount } from './secret-scan.mjs';
 import { astgrepMetric, godFunctionCount, complexFunctionCount, astgrepTreeCount, deepFunctionCount } from './ast-engine.mjs';
 import { configRelaxationCount } from './meta-ratchet.mjs';
@@ -132,6 +132,7 @@ export function metricValue(inv, src, dir) {
   if (inv.check.kind === 'require_paths') return missingPathCount(dir, inv.check);
   if (inv.check.kind === 'dependency_count') return dependencyCount(dir, inv.check);
   if (inv.check.kind === 'unlocked_dependencies') return unlockedDependencyCount(dir, inv.check);
+  if (inv.check.kind === 'dependency_allowlist') return disallowedDependencyCount(dir, inv.check);
   if (inv.check.kind === 'config_relaxations') return configRelaxationCount(dir, inv.check);
   if (inv.check.kind === 'secret_scan') return secretScanCount(dir, inv.check, inv.id);
   if (inv.check.kind === 'golden_outputs') return goldenMismatchCount(dir, inv.check);

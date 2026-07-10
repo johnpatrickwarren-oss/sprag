@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, writeFileSync, readFileSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { declaredDeps } from './metrics.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const run = (cmd, args) => process.exit(spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1);
@@ -55,6 +56,12 @@ export function init(argv) {
   // TDD shadow + no-rotting-tests (ratchet: grandfather today's untested/legacy, block new).
   invs.push({ id: 'require-tests', intent: 'Every source module ships with a test (the durable half of TDD). Ratchet grandfathers existing untested files; blocks NEW ones.', check: { kind: 'require_tests', dirs: ['.'] }, mode: 'ratchet', severity: 'block' });
   invs.push({ id: 'no-time-bomb-tests', intent: 'No test pinned to a frozen git ref/SHA — round-scoped checks belong in a gate, not the permanent suite.', check: { kind: 'time_bomb_tests', dirs: ['.'] }, max: 0, mode: 'ratchet', severity: 'block' });
+  // Dependency identity: seed the allowlist from the CURRENT manifest (ratchet-from-where-you-are);
+  // admitting a future dep = growing `allow`, which the meta-ratchet makes an on-the-record act.
+  if (existsSync(join(dir, 'package.json'))) {
+    const allow = [...declaredDeps(join(dir, 'package.json'), ['dependencies', 'devDependencies', 'optionalDependencies'])].sort();
+    invs.push({ id: 'dependency-allowlist', intent: 'Every dependency is explicitly admitted: a new package (hallucinated, typosquatted, or just unvetted) blocks until added to `allow` — an on-the-record admission, not a silent install.', check: { kind: 'dependency_allowlist', manifest: 'package.json', allow }, max: 0, severity: 'block' });
+  }
   writeFileSync(out, JSON.stringify(invs, null, 2) + '\n');
   console.log(`wrote ${out}  (lang=${lang}, ${invs.length} invariants — tune them, or add tenets from library/tenets.json)`);
   // Drop a short "working with the gate" note next to it (gate USAGE; the behavioral half lives in Anchor).
