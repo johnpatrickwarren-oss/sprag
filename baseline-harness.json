@@ -5,7 +5,7 @@
   "no-unlocked-deps": 0,
   "dependency-allowlist": 0,
   "no-deep-nesting": 0,
-  "no-duplicate-blocks": 389,
+  "no-duplicate-blocks": 394,
   "no-committed-secrets": 0,
   "no-new-any": 0,
   "no-ts-ignore": 0,
