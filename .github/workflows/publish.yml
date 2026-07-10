@@ -25,8 +25,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - run: npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1 (node 20 bundles 10.x)
+          node-version: '24'
+      - run: npm install -g npm@12   # PINNED: trusted publishing needs npm >= 11.5.1, and npm@latest drifts
+                                     # (npm 12 dropped node 20 and broke this job — a floating `latest` in a
+                                     # publish path is the same rot this tool exists to block)
       - run: npm ci
       - run: npm test          # don't ship a broken gate
       - name: Publish if the version is new
