@@ -95,9 +95,16 @@ export function oversizedFilesCount(dir, maxLines) {
 // Relative-import based (JS/TS family); language-agnostic in spirit. TEST files are NOT counted as importers:
 // a test depending on a module is healthy coverage, not coupling debt, so they don't inflate a core module's
 // fan-in (otherwise a widely-tested utility reads as a God object). Detected via the same testCovers heuristic.
+//
+// `exempt`: repo-relative module paths (extension optional) excluded from the hub count — for
+// declared ZERO-BEHAVIOR type-contract modules, where high fan-in is module-count growth, not a
+// coupling cascade. Exempting is an on-the-record act (the invariant config is diffed/reviewed);
+// it lets the threshold stay TIGHT for behavioral modules instead of ratcheting up to admit the
+// contract, which erodes the very signal the check exists for.
 const FANIN_EXTS = ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
-export function moduleFaninCount(dir, maxFanin) {
+export function moduleFaninCount(dir, maxFanin, exempt = []) {
   if (!dir || !existsSync(dir)) return 0;
+  const exemptKeys = new Set(exempt.map((e) => pathResolve(dir, e).replace(/\.(ts|tsx|js|mjs|cjs|jsx)$/, '')));
   const tracked = gitTrackedSet(dir);
   const files = [];
   const walk = (d) => {
@@ -122,7 +129,7 @@ export function moduleFaninCount(dir, maxFanin) {
     }
   }
   let n = 0;
-  for (const importers of fanin.values()) if (importers.size > maxFanin) n++;
+  for (const [key, importers] of fanin) if (!exemptKeys.has(key) && importers.size > maxFanin) n++;
   return n;
 }
 

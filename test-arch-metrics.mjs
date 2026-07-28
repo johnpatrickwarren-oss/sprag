@@ -90,7 +90,20 @@ const MISSING = '/no/such/arch-gate/dir';
   mk(d2, 'node_modules/dep/q.ts', "import { x } from '../../hub';\n"); // must NOT count toward fanin
   mk(d2, 'vendor/v.ts', "import { x } from '../hub';\n");
   mk(d2, '.git/g.ts', "import { x } from '../hub';\n");
-  eq('fanin: importers under node_modules / vendor / .git are skipped', moduleFaninCount(d2, 1), 0); }
+  eq('fanin: importers under node_modules / vendor / .git are skipped', moduleFaninCount(d2, 1), 0);
+  // exempt list: a declared zero-behavior contract module is excluded from the hub count —
+  // extension optional, repo-relative, and a NON-exempt hub still counts (the exemption must
+  // not blanket the check).
+  const d3 = tmp();
+  mk(d3, 'src/domain.ts', 'export type X = string;\n');
+  mk(d3, 'src/logic.ts', "import type { X } from './domain';\nexport const f = (x) => x;\n");
+  mk(d3, 'src/a.ts', "import type { X } from './domain';\nimport { f } from './logic';\n");
+  mk(d3, 'src/b.ts', "import type { X } from './domain';\nimport { f } from './logic';\n");
+  mk(d3, 'src/c.ts', "import type { X } from './domain';\nimport { f } from './logic';\n");
+  eq('fanin: both hubs exceed maxFanin 2 without exemption', moduleFaninCount(d3, 2), 2);
+  eq('fanin: exempting the contract (with extension) leaves only the behavioral hub', moduleFaninCount(d3, 2, ['src/domain.ts']), 1);
+  eq('fanin: exempt path works extension-stripped too', moduleFaninCount(d3, 2, ['src/domain']), 1);
+  eq('fanin: an unrelated exempt entry exempts nothing', moduleFaninCount(d3, 2, ['src/other.ts']), 2); }
 
 // ── forbid_path: missing dir, code vs comment, default dirs ───────────────────────
 { eq('forbid_path: missing dir -> 0', forbidPathRefCount(MISSING, { path: 'coordination/' }), 0);

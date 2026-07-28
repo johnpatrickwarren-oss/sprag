@@ -123,7 +123,7 @@ function scopeOutOfBoundsCount(src, check, dir) {
 }
 
 export function metricValue(inv, src, dir) {
-  if (inv.check.kind === 'module_fanin') return moduleFaninCount(dir, inv.check.maxFanin);
+  if (inv.check.kind === 'module_fanin') return moduleFaninCount(dir, inv.check.maxFanin, inv.check.exempt ?? []);
   if (inv.check.kind === 'oversized_files') return oversizedFilesCount(dir, inv.check.maxLines);
   if (inv.check.kind === 'duplicate_blocks') return duplicateBlockLineCount(dir, inv.check);
   if (inv.check.kind === 'forbid_path') return forbidPathRefCount(dir, inv.check, inv.id);
